@@ -1,0 +1,153 @@
+import Foundation
+
+/// Plan limits shared across Claude apps (claude.ai, desktop, Cowork, Claude Code).
+/// Source: the same undocumented endpoint Claude Code's `/usage` command uses.
+struct PlanUsage: Sendable {
+    struct Limit: Identifiable, Sendable {
+        let id: String
+        let title: String
+        let percent: Double
+        let resetsAt: Date?
+    }
+
+    struct Share: Identifiable, Sendable {
+        let id: String
+        let name: String
+        let percentOfLimit: Double
+    }
+
+    var limits: [Limit]
+    var weeklyByApp: [Share]
+    var fetched: Date
+
+    /// e.g. "4% · 34%" (session · weekly)
+    var menuTitle: String? {
+        guard !limits.isEmpty else { return nil }
+        return limits.prefix(2).map { "\(Int($0.percent.rounded()))%" }.joined(separator: " · ")
+    }
+}
+
+enum PlanUsageClient {
+    enum Failure: LocalizedError {
+        case noCredentials, expired, http(Int), badResponse
+
+        var errorDescription: String? {
+            switch self {
+            case .noCredentials: return "Couldn't find a Claude Code login in the Keychain."
+            case .expired: return "Claude Code login expired. Open Claude Code to refresh it."
+            case .http(401): return "Login rejected (401). Open Claude Code to refresh it."
+            case .http(let code): return "Usage endpoint returned HTTP \(code)."
+            case .badResponse: return "Unexpected response from the usage endpoint."
+            }
+        }
+    }
+
+    static func fetch() async throws -> PlanUsage {
+        let token = try readAccessToken()
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 20
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw Failure.http(status) }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let raw = try? decoder.decode(RawResponse.self, from: data) else { throw Failure.badResponse }
+        return raw.toPlanUsage()
+    }
+
+    /// Reads only `claudeAiOauth.accessToken` from Claude Code's Keychain item, via /usr/bin/security
+    /// (which Claude Code's item already trusts, so there is no Keychain prompt). Never refreshes
+    /// the token: doing so would rotate it and could log Claude Code out.
+    private static func readAccessToken() throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = Pipe()
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let oauth = obj["claudeAiOauth"] as? [String: Any],
+              let token = oauth["accessToken"] as? String
+        else { throw Failure.noCredentials }
+
+        if let expiresMs = oauth["expiresAt"] as? Double, expiresMs / 1000 < Date().timeIntervalSince1970 {
+            throw Failure.expired
+        }
+        return token
+    }
+}
+
+// MARK: - Wire format
+
+private struct RawResponse: Decodable {
+    struct Limit: Decodable {
+        let kind: String
+        let percent: Double?
+        let percentPrecise: Double?
+        let resetsAt: String?
+    }
+    struct Window: Decodable {
+        let utilization: Double?
+        let resetsAt: String?
+    }
+    struct Breakdown: Decodable {
+        struct Row: Decodable {
+            let key: String
+            let displayName: String
+            let percentOfLimit: Double?
+        }
+        let rows: [Row]
+    }
+
+    let limits: [Limit]?
+    let fiveHour: Window?
+    let sevenDay: Window?
+    let sevenDayBreakdown: Breakdown?
+
+    func toPlanUsage() -> PlanUsage {
+        var out: [PlanUsage.Limit] = []
+        if let limits, !limits.isEmpty {
+            out = limits.map {
+                .init(id: $0.kind, title: Self.title(for: $0.kind),
+                      percent: $0.percentPrecise ?? $0.percent ?? 0, resetsAt: Self.date($0.resetsAt))
+            }
+        } else {
+            if let w = fiveHour, let u = w.utilization {
+                out.append(.init(id: "session", title: Self.title(for: "session"), percent: u, resetsAt: Self.date(w.resetsAt)))
+            }
+            if let w = sevenDay, let u = w.utilization {
+                out.append(.init(id: "weekly_all", title: Self.title(for: "weekly_all"), percent: u, resetsAt: Self.date(w.resetsAt)))
+            }
+        }
+        let shares = (sevenDayBreakdown?.rows ?? [])
+            .map { PlanUsage.Share(id: $0.key, name: $0.displayName, percentOfLimit: $0.percentOfLimit ?? 0) }
+            .sorted { $0.percentOfLimit > $1.percentOfLimit }
+        return PlanUsage(limits: out, weeklyByApp: shares, fetched: Date())
+    }
+
+    private static func title(for kind: String) -> String {
+        switch kind {
+        case "session": return "Session (5 hours)"
+        case "weekly_all": return "Weekly, all models"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    private static func date(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: s)
+    }
+}

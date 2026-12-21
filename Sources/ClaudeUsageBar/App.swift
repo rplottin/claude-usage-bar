@@ -9,7 +9,9 @@ struct ClaudeUsageBarApp: App {
             UsagePanel()
                 .environmentObject(store)
         } label: {
-            Text("\(Image(systemName: "sparkle")) \(Format.tokens(store.summary.today.total))")
+            // Plan limits (session · weekly) when available, otherwise today's Claude Code tokens.
+            let text = store.plan?.menuTitle ?? Format.tokens(store.summary.today.total)
+            Text("\(Image(systemName: "sparkle")) \(text)")
         }
         .menuBarExtraStyle(.window)
     }

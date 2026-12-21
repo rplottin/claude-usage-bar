@@ -10,10 +10,16 @@ struct UsagePanel: View {
         let s = store.summary
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Claude Code usage").font(.headline)
+                Text("Claude usage").font(.headline)
                 Spacer()
                 if store.isRefreshing { ProgressView().controlSize(.small) }
             }
+
+            PlanSection(plan: store.plan, error: store.planError)
+
+            Divider()
+
+            Text("Claude Code tokens on this Mac").font(.subheadline.weight(.semibold))
 
             HStack(spacing: 8) {
                 StatTile(title: "Today", value: s.today.total)
@@ -65,12 +71,12 @@ struct UsagePanel: View {
                     .toggleStyle(.checkbox)
                     .onChange(of: launchAtLogin) { setLaunchAtLogin($0) }
                 Spacer()
-                Button("Refresh") { store.refresh() }
+                Button("Refresh") { store.refreshAll() }
                 Button("Quit") { NSApp.terminate(nil) }
             }
 
             if let updated = s.updated {
-                Text("Updated \(updated.formatted(date: .omitted, time: .shortened)) · from local Claude Code logs")
+                Text("Updated \(updated.formatted(date: .omitted, time: .shortened)) ")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -147,5 +153,75 @@ private struct RankList: View {
                 }
             }
         }
+    }
+}
+
+private struct PlanSection: View {
+    let plan: PlanUsage?
+    let error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Plan limits, all Claude apps").font(.subheadline.weight(.semibold))
+
+            if let plan {
+                ForEach(plan.limits) { limit in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(limit.title)
+                            Spacer()
+                            Text("\(Int(limit.percent.rounded()))%").monospacedDigit().fontWeight(.semibold)
+                        }
+                        .font(.callout)
+                        ProgressView(value: min(limit.percent, 100), total: 100)
+                            .tint(Self.color(for: limit.percent))
+                        if let reset = limit.resetsAt {
+                            Text("Resets \(Self.describe(reset))").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                let shares = plan.weeklyByApp.filter { $0.percentOfLimit > 0 }
+                if !shares.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("This week by app (share of weekly limit)").font(.caption).foregroundStyle(.secondary)
+                        ForEach(shares) { share in
+                            HStack {
+                                Text(share.name)
+                                Spacer()
+                                Text("\(Int(share.percentOfLimit.rounded()))%").monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.callout)
+                        }
+                    }
+                }
+            } else if error == nil {
+                Text("Loading…").font(.callout).foregroundStyle(.secondary)
+            }
+
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    static func color(for percent: Double) -> Color {
+        switch percent {
+        case 90...: return .red
+        case 75...: return .orange
+        default: return .accentColor
+        }
+    }
+
+    static func describe(_ date: Date) -> String {
+        let seconds = date.timeIntervalSinceNow
+        if seconds <= 0 { return "now" }
+        if seconds < 24 * 3600 {
+            let h = Int(seconds) / 3600, m = (Int(seconds) % 3600) / 60
+            return h > 0 ? "in \(h)h \(m)m" : "in \(m)m"
+        }
+        return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 }
