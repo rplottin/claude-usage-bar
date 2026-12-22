@@ -1,0 +1,146 @@
+import Foundation
+import Testing
+@testable import ClaudeUsageBar
+
+/// Reading Claude Code's session logs, using made-up logs in a temporary folder.
+final class LogScannerTests {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("usage-bar-\(UUID().uuidString)")
+    private lazy var scanner = LogScanner(root: root)
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    private func write(_ path: String, _ lines: String...) throws {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    private func line(id: String, output: Int = 1, type: String = "assistant", model: String = "claude-test",
+                      time: String = "2026-03-10T12:00:00.000Z") -> String {
+        """
+        {"type":"\(type)","timestamp":"\(time)","requestId":"req-\(id)","cwd":"/Users/me/dev/my-app",\
+        "message":{"id":"\(id)","model":"\(model)","usage":{"input_tokens":1,"output_tokens":\(output),\
+        "cache_creation_input_tokens":10,"cache_read_input_tokens":100}}}
+        """
+    }
+
+    @Test func readsEveryTokenType() throws {
+        try write("app/session.jsonl", line(id: "a", output: 5))
+        let entry = try #require(scanner.scan().first)
+        #expect(entry.usage.input == 1)
+        #expect(entry.usage.output == 5)
+        #expect(entry.usage.cacheWrite == 10)
+        #expect(entry.usage.cacheRead == 100)
+        #expect(entry.usage.total == 116)
+        #expect(entry.model == "claude-test")
+        #expect(entry.project == "my-app")
+    }
+
+    @Test func messageLoggedSeveralTimesCountsOnceWithItsFinalOutput() throws {
+        try write("app/session.jsonl", line(id: "a", output: 2), line(id: "a", output: 50), line(id: "a", output: 50))
+        #expect(scanner.scan().map(\.usage.output) == [50])
+    }
+
+    @Test func resumedSessionIsNotCountedTwice() throws {
+        try write("app/first.jsonl", line(id: "a", output: 5))
+        try write("app/resumed.jsonl", line(id: "a", output: 5), line(id: "b", output: 7))
+        #expect(scanner.scan().map(\.usage.output).sorted() == [5, 7])
+    }
+
+    @Test func copiesThatDisagreeCountTheLargerOne() throws {
+        // Each file has the complete copy of one message, so the result can't depend on file order.
+        try write("app/first.jsonl", line(id: "a", output: 50), line(id: "b", output: 2))
+        try write("app/resumed.jsonl", line(id: "a", output: 3), line(id: "b", output: 70))
+        #expect(scanner.scan().map(\.usage.output).sorted() == [50, 70])
+    }
+
+    @Test func subagentLogsAreIncluded() throws {
+        try write("app/session.jsonl", line(id: "a", output: 5))
+        try write("app/session/subagents/agent-1.jsonl", line(id: "b", output: 7))
+        #expect(scanner.scan().map(\.usage.output).sorted() == [5, 7])
+    }
+
+    @Test func otherLinesAreIgnored() throws {
+        try write("app/session.jsonl", line(id: "a", output: 5), line(id: "b", type: "progress"),
+                  line(id: "c", model: "<synthetic>"), line(id: "d", time: "yesterday"),
+                  #"{"type":"assistant","message":{"usage":{"output_to"#, "")
+        try write("app/notes.txt", line(id: "e"))
+        #expect(scanner.scan().map(\.usage.output) == [5])
+    }
+
+    @Test func readsTimesWithAndWithoutFractions() throws {
+        try write("app/session.jsonl", line(id: "a", time: "2026-03-10T12:00:00Z"), line(id: "b", time: "2026-03-10T12:00:00.500Z"))
+        let start = try Date("2026-03-10T12:00:00Z", strategy: .iso8601)
+        #expect(scanner.scan().map { $0.date.timeIntervalSince(start) }.sorted() == [0, 0.5])
+    }
+
+    @Test func laterScansNoticeNewLinesAndDeletedFiles() throws {
+        try write("app/one.jsonl", line(id: "a", output: 5))
+        try write("app/two.jsonl", line(id: "b", output: 7))
+        #expect(scanner.scan().count == 2)
+        try write("app/one.jsonl", line(id: "a", output: 5), line(id: "c", output: 9))
+        #expect(scanner.scan().map(\.usage.output).sorted() == [5, 7, 9])
+        try FileManager.default.removeItem(at: root.appendingPathComponent("app/two.jsonl"))
+        #expect(scanner.scan().map(\.usage.output).sorted() == [5, 9])
+    }
+
+    @Test func missingLogFolderMeansNoUsage() {
+        #expect(scanner.scan().isEmpty)
+    }
+}
+
+/// Adding usage up by day, week and month, in a time zone where local and UTC dates differ.
+struct SummaryTests {
+    private let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/New_York")!
+        return c
+    }()
+
+    private func date(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0, year: Int = 2026) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    }
+
+    private func entry(_ date: Date, _ tokens: Int, model: String = "m", project: String = "p") -> Entry {
+        Entry(key: UUID().uuidString, date: date, model: model, project: project, usage: Usage(output: tokens))
+    }
+
+    @Test func daysStartAtLocalMidnight() {
+        // 23:59 and 00:01 in New York are both on 20 March in UTC.
+        let s = Summary.build(from: [entry(date(3, 19, 23, 59), 1), entry(date(3, 20, 0, 1), 10)],
+                              now: date(3, 20, 15), calendar: calendar)
+        #expect(s.today.total == 10)
+        #expect(s.last7.map(\.usage.total) == [0, 0, 0, 0, 0, 1, 10])
+    }
+
+    @Test func weekIsTodayAndTheSixDaysBefore() {
+        let s = Summary.build(from: [entry(date(3, 13, 23, 59), 1), entry(date(3, 14, 0), 10), entry(date(3, 20, 9), 100)],
+                              now: date(3, 20, 15), calendar: calendar)
+        #expect(s.week.total == 110)
+        #expect(s.last7.map(\.usage.total) == [10, 0, 0, 0, 0, 0, 100])
+        #expect(s.month.total == 111)
+    }
+
+    @Test func monthIsTheCalendarMonthEvenWhenTheWeekStartsEarlier() {
+        let s = Summary.build(from: [entry(date(12, 31, 23, 59, year: 2025), 1), entry(date(1, 1, 0), 10)],
+                              now: date(1, 3, 12), calendar: calendar)
+        #expect(s.month.total == 10)
+        #expect(s.week.total == 11)
+    }
+
+    @Test func weekSurvivesAClockChange() {
+        // Clocks went forward in New York on 8 March 2026.
+        let s = Summary.build(from: (5...11).map { entry(date(3, $0, 12), $0) }, now: date(3, 11, 15), calendar: calendar)
+        #expect(s.last7.map(\.usage.total) == [5, 6, 7, 8, 9, 10, 11])
+    }
+
+    @Test func topListsAreSortedAndLimited() {
+        let now = date(3, 20, 15)
+        let entries = (1...6).map { entry(now, $0, model: "model-\($0)", project: "project-\($0)") }
+            + [entry(date(3, 19, 12), 100, model: "yesterday", project: "project-1")]
+        let s = Summary.build(from: entries, now: now, calendar: calendar)
+        #expect(s.modelsToday.map(\.name) == ["model-6", "model-5", "model-4", "model-3"])
+        #expect(s.projectsWeek.map(\.name) == ["project-1", "project-6", "project-5", "project-4", "project-3"])
+        #expect(s.projectsWeek.first?.tokens == 101)
+    }
+}

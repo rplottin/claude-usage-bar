@@ -61,9 +61,19 @@ it only to `api.anthropic.com`, and never changes it.
 - **"Couldn't find the claude command."** The app looks in `~/.local/bin`, `~/.claude/local`,
   `/opt/homebrew/bin` and `/usr/local/bin`.
 
+## Tests
+
+```bash
+./test.sh
+```
+
+They cover token counting, plan limits, stale readings and login handling, using made-up logs and
+stand-ins for the server and the `claude` command. They never touch your real logs or login. The
+panel's layout and the real browser sign-in are not covered.
+
 ## Code
 
-Everything is in `Sources/ClaudeUsageBar`:
+The app is in `Sources/ClaudeUsageBar`, and its tests are in `Tests`:
 
 | File | Purpose |
 | --- | --- |

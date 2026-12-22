@@ -4,6 +4,16 @@ import Foundation
 final class UsageStore: ObservableObject {
     enum Login { case fine, renewing, needed, signingIn }
 
+    /// What the store needs from outside the app. Tests replace these.
+    struct Services {
+        var fetchPlan: @Sendable () async throws -> PlanUsage = { try await PlanUsageClient.fetch() }
+        var renewLogin: @Sendable () async throws -> Void = { try await ClaudeCLI.renewLogin() }
+        var openLogin: @MainActor () throws -> Void = { try ClaudeCLI.openLogin() }
+        /// How often, and how many times, to look for the new login while signing in (10 minutes).
+        var loginPollInterval = Duration.seconds(10)
+        var loginPollLimit = 60
+    }
+
     @Published private(set) var summary = Summary()
     @Published private(set) var isRefreshing = false
     /// The last plan limits fetched successfully. Kept when a later fetch fails, so the panel can
@@ -12,13 +22,18 @@ final class UsageStore: ObservableObject {
     @Published private(set) var planError: String?
     @Published private(set) var login = Login.fine
 
-    private let scanner = LogScanner()
+    private let services: Services
+    private let scanner: LogScanner
     private let queue = DispatchQueue(label: "ClaudeUsageBar.scan", qos: .utility)
     private var timers: [Timer] = []
     private var lastRenewal = Date.distantPast
-    private var loginWatch: Task<Void, Never>?
+    private(set) var loginWatch: Task<Void, Never>?
 
-    init() {
+    /// `autoRefresh` loads everything now and then keeps it up to date.
+    init(services: Services = Services(), scanner: LogScanner = LogScanner(), autoRefresh: Bool = true) {
+        self.services = services
+        self.scanner = scanner
+        guard autoRefresh else { return }
         refreshAll()
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshTokens() }
@@ -37,9 +52,10 @@ final class UsageStore: ObservableObject {
     }
 
     /// At launch and from the Refresh button: an expired login is renewed right away.
-    func refreshAll() {
+    @discardableResult
+    func refreshAll() -> Task<Void, Never> {
         refreshTokens()
-        Task { await fetchPlan(mayRenew: true) }
+        return Task { await fetchPlan(mayRenew: true) }
     }
 
     func refreshTokens() {
@@ -57,14 +73,15 @@ final class UsageStore: ObservableObject {
 
     /// From the timer: renews an expired login at most every 30 minutes, so a login that has
     /// ended isn't retried every poll.
-    func refreshPlan() {
+    @discardableResult
+    func refreshPlan() -> Task<Void, Never> {
         Task { await fetchPlan(mayRenew: Date().timeIntervalSince(lastRenewal) > 30 * 60) }
     }
 
     /// Opens Claude Code's own sign-in in Terminal, then picks up the new login once it's saved.
     func logIn() {
         do {
-            try ClaudeCLI.openLogin()
+            try services.openLogin()
         } catch {
             planError = error.localizedDescription
             login = .needed
@@ -73,8 +90,8 @@ final class UsageStore: ObservableObject {
         login = .signingIn
         loginWatch?.cancel()
         loginWatch = Task {
-            for _ in 0..<60 { // up to 10 minutes
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            for _ in 0..<services.loginPollLimit {
+                try? await Task.sleep(for: services.loginPollInterval)
                 if Task.isCancelled { return }
                 await fetchPlan(mayRenew: false)
                 if login == .fine { return }
@@ -85,7 +102,7 @@ final class UsageStore: ObservableObject {
 
     private func fetchPlan(mayRenew: Bool) async {
         do {
-            plan = try await Task.detached { try await PlanUsageClient.fetch() }.value
+            plan = try await Task.detached { [services] in try await services.fetchPlan() }.value
             planError = nil
             login = .fine
             loginWatch?.cancel()
@@ -95,7 +112,7 @@ final class UsageStore: ObservableObject {
             login = .renewing
             lastRenewal = Date()
             do {
-                try await ClaudeCLI.renewLogin()
+                try await services.renewLogin()
                 await fetchPlan(mayRenew: false)
             } catch {
                 planError = error.localizedDescription

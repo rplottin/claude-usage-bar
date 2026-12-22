@@ -11,8 +11,7 @@ final class LogScanner: @unchecked Sendable {
     }
 
     private var cache: [String: FileState] = [:]
-    private let root = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".claude/projects")
+    private let root: URL
     private let isoFrac: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -20,6 +19,10 @@ final class LogScanner: @unchecked Sendable {
     }()
     private let iso = ISO8601DateFormatter()
     private let needle = Data("\"usage\"".utf8)
+
+    init(root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")) {
+        self.root = root
+    }
 
     func scan() -> [Entry] {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]

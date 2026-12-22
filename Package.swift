@@ -5,6 +5,7 @@ let package = Package(
     name: "ClaudeUsageBar",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "ClaudeUsageBar")
+        .executableTarget(name: "ClaudeUsageBar"),
+        .testTarget(name: "ClaudeUsageBarTests", dependencies: ["ClaudeUsageBar"]),
     ]
 )

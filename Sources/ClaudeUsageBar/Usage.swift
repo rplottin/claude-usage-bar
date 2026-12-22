@@ -54,8 +54,7 @@ struct Summary {
     var projectsWeek: [Ranked] = []
     var updated: Date?
 
-    static func build(from entries: [Entry], now: Date = Date()) -> Summary {
-        let cal = Calendar.current
+    static func build(from entries: [Entry], now: Date = Date(), calendar cal: Calendar = .current) -> Summary {
         let startToday = cal.startOfDay(for: now)
         let start7 = cal.date(byAdding: .day, value: -6, to: startToday)!
         let startMonth = cal.date(from: cal.dateComponents([.year, .month], from: now))!

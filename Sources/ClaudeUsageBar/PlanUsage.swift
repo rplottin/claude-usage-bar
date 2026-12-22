@@ -74,7 +74,10 @@ enum PlanUsageClient {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure.http(status) }
+        return try decode(data)
+    }
 
+    static func decode(_ data: Data) throws -> PlanUsage {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let raw = try? decoder.decode(RawResponse.self, from: data) else { throw Failure.badResponse }
@@ -96,13 +99,17 @@ enum PlanUsageClient {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        guard process.terminationStatus == 0,
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        guard process.terminationStatus == 0 else { throw Failure.noCredentials }
+        return try accessToken(from: data)
+    }
+
+    static func accessToken(from data: Data, now: Date = Date()) throws -> String {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let oauth = obj["claudeAiOauth"] as? [String: Any],
               let token = oauth["accessToken"] as? String
         else { throw Failure.noCredentials }
 
-        if let expiresMs = oauth["expiresAt"] as? Double, expiresMs / 1000 < Date().timeIntervalSince1970 {
+        if let expiresMs = oauth["expiresAt"] as? Double, expiresMs / 1000 < now.timeIntervalSince1970 {
             throw Failure.expired
         }
         return token
