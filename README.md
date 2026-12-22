@@ -72,9 +72,9 @@ it only to `api.anthropic.com`, and never changes it.
 ./test.sh
 ```
 
-They cover token counting, plan limits, stale readings, alerts and login handling, using made-up logs
-and stand-ins for the server, the `claude` command and notifications. They never touch your real logs
-or login. The panel's layout and the real browser sign-in are not covered.
+They cover token counting, plan limits, stale readings, alerts, login handling and the panel's
+height, using made-up logs and stand-ins for the server, the `claude` command and notifications. They
+never touch your real logs or login. How the panel looks and the real browser sign-in are not covered.
 
 ## Code
 

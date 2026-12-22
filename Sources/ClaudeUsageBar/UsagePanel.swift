@@ -12,18 +12,21 @@ struct UsagePanel: View {
     init(maxHeight: CGFloat? = nil) { self.maxHeight = maxHeight }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let padding: CGFloat = 14
+        let height = maxHeight ?? NSScreen.screens.map { $0.visibleFrame.height - 20 }.min() ?? .infinity
+        PanelLayout(maxHeight: height - 2 * padding) {
             // Scrolls only when it doesn't fit, so the buttons below never end up off-screen.
             ViewThatFits(in: .vertical) {
                 usage
                 ScrollView { usage }
             }
-            Divider()
-            controls
+            VStack(alignment: .leading, spacing: 14) {
+                Divider()
+                controls
+            }
         }
-        .padding(14)
+        .padding(padding)
         .frame(width: 340)
-        .frame(maxHeight: maxHeight ?? NSScreen.screens.map { $0.visibleFrame.height - 20 }.min())
     }
 
     private var usage: some View {
@@ -134,6 +137,31 @@ struct UsagePanel: View {
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
+    }
+}
+
+/// Puts the first view above the second, shrinking the first only as needed to stay within
+/// `maxHeight`. It ignores the height it is offered: a menu bar window offers as little as its
+/// content will accept, which would collapse anything that can scroll.
+private struct PanelLayout: Layout {
+    let maxHeight: CGFloat
+    private let spacing: CGFloat = 14
+
+    private func heights(_ subviews: Subviews, width: CGFloat?) -> (top: CGFloat, bottom: CGFloat) {
+        let ideal = subviews.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
+        return (max(0, min(ideal[0], maxHeight - spacing - ideal[1])), ideal[1])
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let h = heights(subviews, width: proposal.width)
+        return CGSize(width: proposal.replacingUnspecifiedDimensions().width, height: h.top + spacing + h.bottom)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let h = heights(subviews, width: bounds.width)
+        subviews[0].place(at: bounds.origin, proposal: .init(width: bounds.width, height: h.top))
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + h.top + spacing),
+                          proposal: .init(width: bounds.width, height: h.bottom))
     }
 }
 
