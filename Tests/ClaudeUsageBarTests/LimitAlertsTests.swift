@@ -132,6 +132,14 @@ struct LimitAlertsTests {
         }
     }
 
+    @Test func settingsFromAnEarlierVersionAreKept() throws {
+        func read(_ json: String) throws -> AlertSettings { try JSONDecoder().decode(AlertSettings.self, from: Data(json.utf8)) }
+        #expect(try read(#"{"first":60,"session":true,"weekly":false,"extraUsage":true,"forecast":false}"#)
+                == AlertSettings(first: 60, second: nil, weekly: false, forecast: false, weekSummary: true))
+        let every = AlertSettings(first: 50, second: 95, session: false, weekly: false, extraUsage: false, forecast: false, weekSummary: false)
+        #expect(try JSONDecoder().decode(AlertSettings.self, from: JSONEncoder().encode(every)) == every)
+    }
+
     // MARK: Forecasts
 
     /// A session read `hours` after it started.
@@ -253,8 +261,10 @@ final class AlertSettingTests {
         var store = makeStore()
         #expect(store.alertSettings == AlertSettings())
         store.alertSettings = AlertSettings(first: 85, second: nil, weekly: false)
+        store.menuBar = MenuBarSettings(top: .weekly, bottom: .cost)
         store = makeStore()
         #expect(store.alertSettings == AlertSettings(first: 85, second: nil, weekly: false))
+        #expect(store.menuBar == MenuBarSettings(top: .weekly, bottom: .cost))
         await store.setAlerts(true).value
         await store.refreshAll().value
         #expect(center.shown == ["Limit alerts are on"], "80% is below the chosen level")

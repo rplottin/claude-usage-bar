@@ -1,12 +1,12 @@
 import AppKit
 
-/// The menu bar item's image: plan percentage above today's output tokens. Stacked because the two side
+/// The menu bar item's image: one figure above another. Stacked because the two side
 /// by side are wide enough that macOS hides the item beside a MacBook's notch. Drawn as an image
 /// because menu bar labels only show text on one line.
 enum MenuBarLabel {
-    static func image(percent: String, tokens: String) -> NSImage {
-        let top = line(percent, weight: .semibold)
-        let bottom = line(tokens, weight: .medium)
+    static func image(top topText: String, bottom bottomText: String) -> NSImage {
+        let top = line(topText, weight: .semibold)
+        let bottom = line(bottomText, weight: .medium)
         let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
         let symbolSize = symbol?.size ?? .zero
@@ -23,7 +23,7 @@ enum MenuBarLabel {
             return true
         }
         image.isTemplate = true // follows the menu bar's light or dark appearance
-        image.accessibilityDescription = "\(percent) of plan limit, \(tokens) output tokens today"
+        image.accessibilityDescription = "Claude usage: \(topText), \(bottomText)"
         return image
     }
 

@@ -1,10 +1,8 @@
 import Charts
-import ServiceManagement
 import SwiftUI
 
 struct UsagePanel: View {
     @EnvironmentObject private var store: UsageStore
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private let maxHeight: CGFloat?
 
@@ -32,6 +30,8 @@ struct UsagePanel: View {
 
     private var usage: some View {
         let s = store.summary
+        let comparisons = [Format.change(s.today, from: s.previousDay), Format.change(s.week, from: s.previousWeek),
+                           Format.change(s.month, from: s.previousMonth)].compactMap { $0 }
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Claude usage").font(.headline)
@@ -45,16 +45,20 @@ struct UsagePanel: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Claude Code output on this Mac").font(.subheadline.weight(.semibold))
-                Text("Tokens Claude wrote. Totals add input and cache.").font(.caption).foregroundStyle(.secondary)
+                Text("Tokens Claude wrote. Totals add input and cache." + (comparisons.isEmpty ? "" :
+                    " Arrows compare with yesterday, the 7 days before and last month, up to the same time."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 8) {
-                StatTile(title: "Today", usage: s.today)
-                StatTile(title: "Last 7 days", usage: s.week)
-                StatTile(title: "This month", usage: s.month)
+                StatTile(title: "Today", usage: s.today, before: s.previousDay, compares: !comparisons.isEmpty)
+                StatTile(title: "Last 7 days", usage: s.week, before: s.previousWeek, compares: !comparisons.isEmpty)
+                StatTile(title: "This month", usage: s.month, before: s.previousMonth, compares: !comparisons.isEmpty)
             }
 
-            Section("Today by token type", key: "types", openAtFirst: false) {
+            Section(.types) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                     row("Input", s.today.input)
                     row("Output", s.today.output)
@@ -63,7 +67,7 @@ struct UsagePanel: View {
                 }
             }
 
-            Section("Last 7 days", key: "days") {
+            Section(.days) {
                 Chart(s.last7) { p in
                     BarMark(x: .value("Day", p.start, unit: .day),
                             y: .value("Output tokens", p.usage.output))
@@ -77,48 +81,34 @@ struct UsagePanel: View {
                 .frame(height: 110)
             }
 
-            Section("History", key: "history", openAtFirst: false) {
+            Section(.history) {
                 HistoryView(summary: s, limits: store.limitHistory)
             }
 
             if !s.modelsToday.isEmpty {
-                RankList(title: "Models today", key: "models", items: s.modelsToday.map {
+                RankList(section: .models, items: s.modelsToday.map {
                     Ranked(id: $0.id, name: Format.model($0.name), tokens: $0.tokens)
                 })
             }
             if !s.projectsWeek.isEmpty {
-                RankList(title: "Projects, last 7 days", key: "projects", items: s.projectsWeek)
+                RankList(section: .projects, items: s.projectsWeek)
             }
             if !s.sessionsWeek.isEmpty {
-                RankList(title: "Sessions, last 7 days", key: "sessions", openAtFirst: false, items: s.sessionsWeek)
+                RankList(section: .sessions, items: s.sessionsWeek, note: "Click one to continue a copy of it in Terminal.",
+                         error: store.sessionError, action: store.continueSession)
             }
             if s.month.total > 0 {
-                Section("Estimated API cost", key: "cost", openAtFirst: false) { CostView(summary: s) }
+                Section(.cost) { CostView(summary: s) }
             }
         }
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Toggle("Alert me at \(store.alertSettings.levelsText) of a limit",
-                       isOn: Binding(get: { store.alertsOn }, set: { store.setAlerts($0) }))
-                    .toggleStyle(.checkbox)
-                Spacer()
-                AlertMenu(settings: $store.alertSettings)
-            }
-            if store.alertsBlocked {
-                HStack {
-                    Text("macOS is blocking this app's notifications.").font(.caption).foregroundStyle(.orange)
-                    Spacer()
-                    Button("Open Settings…") { Self.openNotificationSettings() }.controlSize(.small)
-                }
-            }
+            if store.alertsBlocked { NotificationsBlocked() }
 
             HStack {
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                    .toggleStyle(.checkbox)
-                    .onChange(of: launchAtLogin) { setLaunchAtLogin($0) }
+                Button("Settings…") { SettingsWindow.show(store) }
                 Spacer()
                 Button("Refresh") { store.refreshAll() }
                 Button("Quit") { NSApp.terminate(nil) }
@@ -139,18 +129,6 @@ struct UsagePanel: View {
         }
     }
 
-    private static func openNotificationSettings() {
-        let id = Bundle.main.bundleIdentifier ?? ""
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")!)
-    }
-
-    private func setLaunchAtLogin(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
-    }
 }
 
 /// Puts the first view above the second, shrinking the first only as needed to stay within
@@ -181,12 +159,18 @@ private struct PanelLayout: Layout {
 private struct StatTile: View {
     let title: String
     let usage: Usage
+    let before: Usage?
+    let compares: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(Format.tokens(usage.output)).font(.title3.weight(.semibold)).monospacedDigit()
             Text("\(Format.tokens(usage.total)) total").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if compares {
+                // A space keeps the tiles the same height when only some have a comparison.
+                Text(Format.change(usage, from: before) ?? " ").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,33 +180,38 @@ private struct StatTile: View {
 }
 
 /// A titled part of the panel that opens and closes when its title is clicked, and stays that way.
+/// Hidden altogether if turned off in the settings.
 private struct Section<Content: View>: View {
-    private let title: String
+    private let section: PanelSection
     private let content: Content
     @AppStorage private var isOpen: Bool
+    @AppStorage private var isShown: Bool
 
-    init(_ title: String, key: String, openAtFirst: Bool = true, @ViewBuilder content: () -> Content) {
-        self.title = title
+    init(_ section: PanelSection, @ViewBuilder content: () -> Content) {
+        self.section = section
         self.content = content()
-        _isOpen = AppStorage(wrappedValue: openAtFirst, "section.\(key)")
+        _isOpen = AppStorage(wrappedValue: section.opensAtFirst, section.openKey)
+        _isShown = AppStorage(wrappedValue: true, section.shownKey)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { isOpen.toggle() } label: {
-                HStack(spacing: 4) {
-                    Text(title).font(.subheadline.weight(.medium))
-                    Spacer()
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
+        if isShown {
+            VStack(alignment: .leading, spacing: 6) {
+                Button { isOpen.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text(section.title).font(.subheadline.weight(.medium))
+                        Spacer()
+                        Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityValue(isOpen ? "Open" : "Closed")
+                if isOpen { content }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(isOpen ? "Open" : "Closed")
-            if isOpen { content }
         }
     }
 }
@@ -302,33 +291,6 @@ private struct HistoryView: View {
     }
 }
 
-private struct AlertMenu: View {
-    @Binding var settings: AlertSettings
-
-    var body: some View {
-        Menu {
-            Picker("First alert", selection: $settings.first) {
-                ForEach(AlertSettings.choices, id: \.self) { Text("\($0)%").tag($0) }
-            }
-            Picker("Second alert", selection: $settings.second) {
-                Text("None").tag(Int?.none)
-                ForEach(AlertSettings.choices, id: \.self) { Text("\($0)%").tag(Int?.some($0)) }
-            }
-            Divider()
-            Toggle("Session limit", isOn: $settings.session)
-            Toggle("Weekly limit", isOn: $settings.weekly)
-            Toggle("Extra usage", isOn: $settings.extraUsage)
-            Divider()
-            Toggle("When on course to run out", isOn: $settings.forecast)
-        } label: {
-            Image(systemName: "gearshape")
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Alert settings")
-    }
-}
-
 private struct CostView: View {
     let summary: Summary
 
@@ -339,6 +301,8 @@ private struct CostView: View {
                 row("Last 7 days", summary.week)
                 row("This month", summary.month)
             }
+            spending("This month by model", summary.costByModel.map { Spend(name: Format.model($0.name), cost: $0.cost) })
+            spending("This month by project", summary.costByProject)
             Text("What Claude Code's tokens on this Mac would cost through the API, at December 2026 prices. You pay for a plan, so this isn't a bill.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -353,6 +317,18 @@ private struct CostView: View {
         }
     }
 
+    @ViewBuilder
+    private func spending(_ title: String, _ items: [Spend]) -> some View {
+        if let top = items.first?.cost {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                ForEach(items) { item in
+                    RankRow(name: item.name, value: item.cost.formatted(.currency(code: "USD")), share: item.cost / top)
+                }
+            }
+        }
+    }
+
     private func row(_ label: String, _ usage: Usage) -> some View {
         GridRow {
             Text(label).foregroundStyle(.secondary)
@@ -362,30 +338,50 @@ private struct CostView: View {
 }
 
 private struct RankList: View {
-    let title: String
-    let key: String
-    var openAtFirst = true
+    let section: PanelSection
     let items: [Ranked]
+    var note: String?
+    var error: String?
+    var action: ((Ranked) -> Void)?
 
     var body: some View {
-        Section(title, key: key, openAtFirst: openAtFirst) {
-            let top = max(items.first?.tokens ?? 1, 1)
-            VStack(spacing: 4) {
+        Section(section) {
+            let top = Double(max(items.first?.tokens ?? 1, 1))
+            VStack(alignment: .leading, spacing: 4) {
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
                 ForEach(items) { item in
-                    HStack {
-                        Text(item.name).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(Format.tokens(item.tokens)).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .background(alignment: .leading) {
-                        GeometryReader { g in
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.accentColor.opacity(0.15))
-                                .frame(width: g.size.width * CGFloat(item.tokens) / CGFloat(top))
-                        }
+                    let row = RankRow(name: item.name, value: Format.tokens(item.tokens), share: Double(item.tokens) / top)
+                    if let action {
+                        Button { action(item) } label: { row.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    } else {
+                        row
                     }
                 }
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+}
+
+private struct RankRow: View {
+    let name: String
+    let value: String
+    let share: Double
+
+    var body: some View {
+        HStack {
+            Text(name).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(value).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .background(alignment: .leading) {
+            GeometryReader { g in
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.accentColor.opacity(0.15))
+                    .frame(width: g.size.width * share)
             }
         }
     }

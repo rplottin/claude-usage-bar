@@ -52,10 +52,10 @@ struct PlanUsage: Sendable {
     }
 
     /// The limit closest to running out, e.g. "34%", leaving out limits that have reset since
-    /// the reading. A single number keeps the menu bar item narrow: on a MacBook with a notch,
+    /// the reading. With `only`, that one limit instead. A single number keeps the menu bar item narrow: on a MacBook with a notch,
     /// macOS hides items that don't fit beside it.
-    func menuTitle(at now: Date = Date()) -> String? {
-        guard let highest = limits.filter({ !$0.hasReset(at: now) }).map(\.percent).max() else { return nil }
+    func menuTitle(at now: Date = Date(), only id: String? = nil) -> String? {
+        guard let highest = limits.filter({ !$0.hasReset(at: now) && (id == nil || $0.id == id) }).map(\.percent).max() else { return nil }
         return "\(Int(highest.rounded()))%"
     }
 }

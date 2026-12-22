@@ -7,8 +7,11 @@ final class LogScanner: @unchecked Sendable {
     private struct FileState {
         let mtime: Date
         let size: Int
+        let created: Date
         let entries: [Entry]
         let titles: [String: Title]
+        /// The session logged in this file, unless it's a subagent's, and the folder it started in.
+        let start: (session: String, folder: String)?
     }
     private struct Title {
         var custom: String?
@@ -24,17 +27,20 @@ final class LogScanner: @unchecked Sendable {
     }()
     private let iso = ISO8601DateFormatter()
     private let needle = Data("\"usage\"".utf8)
+    private let folderNeedle = Data("\"cwd\":".utf8)
     private let titleNeedle = Data("Title\"".utf8)
     /// Session names by session ID, as of the last scan: the user's own if they gave one, otherwise
     /// the one Claude Code made up.
     private(set) var titles: [String: String] = [:]
+    /// The folder each session was started in, as of the last scan.
+    private(set) var folders: [String: String] = [:]
 
     init(root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")) {
         self.root = root
     }
 
     func scan() -> [Entry] {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .creationDateKey]
         var next: [String: FileState] = [:]
 
         if let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) {
@@ -45,15 +51,17 @@ final class LogScanner: @unchecked Sendable {
                 if let cached = cache[url.path], cached.mtime == mtime, cached.size == size {
                     next[url.path] = cached
                 } else {
-                    let (entries, titles) = parse(url)
-                    next[url.path] = FileState(mtime: mtime, size: size, entries: entries, titles: titles)
+                    let (entries, titles, start) = parse(url)
+                    next[url.path] = FileState(mtime: mtime, size: size, created: values?.creationDate ?? .distantFuture,
+                                                       entries: entries, titles: titles, start: start)
                 }
             }
         }
         cache = next
-        // In a fixed order, so a message copied between files always counts for the same session.
-        let files = cache.sorted { $0.key < $1.key }.map(\.value)
+        // Oldest first, so the messages in a copied session still count for the original.
+        let files = cache.sorted { ($0.value.created, $0.key) < ($1.value.created, $1.key) }.map(\.value)
 
+        folders = Dictionary(files.compactMap(\.start).map { ($0.session, $0.folder) }) { first, _ in first }
         titles = [:]
         for (session, title) in files.flatMap(\.titles) { titles[session] = title.custom ?? title.automatic }
 
@@ -72,12 +80,20 @@ final class LogScanner: @unchecked Sendable {
         return Array(merged.values)
     }
 
-    private func parse(_ url: URL) -> ([Entry], [String: Title]) {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return ([], [:]) }
+    private func parse(_ url: URL) -> ([Entry], [String: Title], (session: String, folder: String)?) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return ([], [:], nil) }
         var byKey: [String: Entry] = [:]
         var titles: [String: Title] = [:]
+        var start: (session: String, folder: String)?
+        let isSubagent = url.deletingLastPathComponent().lastPathComponent == "subagents"
 
         for line in data.split(separator: 0x0A) {
+            // The session may move to other folders later; it can only be continued from its first.
+            if start == nil, !isSubagent, line.range(of: folderNeedle) != nil,
+               let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+               let session = obj["sessionId"] as? String, let folder = obj["cwd"] as? String {
+                start = (session, folder)
+            }
             // Title lines are short; not looking for them in long lines keeps scans fast.
             if line.count < 2000, line.range(of: titleNeedle) != nil,
                let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
@@ -123,6 +139,6 @@ final class LogScanner: @unchecked Sendable {
                                    fast: u["speed"] as? String == "fast", usOnly: u["inference_geo"] as? String == "us")
             }
         }
-        return (Array(byKey.values), titles)
+        return (Array(byKey.values), titles, start)
     }
 }

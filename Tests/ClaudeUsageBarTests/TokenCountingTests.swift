@@ -96,6 +96,26 @@ final class LogScannerTests {
         #expect(scanner.titles == ["one": "Better guess", "two": "Mine"])
     }
 
+    @Test func sessionsKeepTheFolderTheyStartedIn() throws {
+        try write("app/s1.jsonl", #"{"type":"permission-mode","sessionId":"s1"}"#, #"{"type":"user","cwd":"/start","sessionId":"s1"}"#,
+                  #"{"type":"user","cwd":"/later","sessionId":"s1"}"#)
+        try write("app/s1/subagents/agent-1.jsonl", #"{"type":"user","cwd":"/elsewhere","sessionId":"s1"}"#)
+        try write("app/s2/subagents/agent-1.jsonl", #"{"type":"user","cwd":"/elsewhere","sessionId":"s2"}"#)
+        _ = scanner.scan()
+        #expect(scanner.folders == ["s1": "/start"])
+    }
+
+    /// Continuing a session here makes a copy, which repeats the original's messages.
+    @Test func copiedMessagesCountForTheOriginalSession() throws {
+        func line(_ session: String, _ id: String) -> String {
+            #"{"type":"assistant","timestamp":"2026-03-10T12:00:00Z","requestId":"r","sessionId":"\#(session)","message":{"id":"\#(id)","model":"m","usage":{"output_tokens":1}}}"#
+        }
+        try write("app/z-original.jsonl", line("original", "1"))
+        Thread.sleep(forTimeInterval: 0.02)
+        try write("app/a-copy.jsonl", line("copy", "1"), line("copy", "2"))
+        #expect(scanner.scan().sorted { $0.key < $1.key }.map(\.session) == ["original", "copy"])
+    }
+
     @Test func readsWhatAffectsSessionsAndCost() throws {
         try write("app/s1/subagents/agent-1.jsonl", """
         {"type":"assistant","timestamp":"2026-03-10T12:00:00Z","requestId":"r","sessionId":"s1","message":{"id":"a","model":"m",\
@@ -215,11 +235,65 @@ struct SummaryTests {
             Entry(key: UUID().uuidString, date: when, model: "m", project: "p", usage: Usage(output: tokens), session: session)
         }
         let entries = [entry("a", 5, now), entry("a", 6, now), entry("b", 7, now), entry("c", 9, date(3, 19, 10)), entry("old", 99, date(3, 1, 0))]
-        let s = Summary.build(from: entries, titles: ["a": "Same", "b": "Same", "old": "Old"], now: now, calendar: calendar)
+        let s = Summary.build(from: entries, titles: ["a": "Same", "b": "Same", "old": "Old"], folders: ["a": "/a"], now: now, calendar: calendar)
         #expect(s.sessionsWeek.map(\.id) == ["a", "c", "b"])
         #expect(s.sessionsWeek.map(\.tokens) == [11, 9, 7])
         #expect(s.sessionsWeek[0].name == "Same" && s.sessionsWeek[2].name == "Same", "two sessions can share a name")
         #expect(s.sessionsWeek[1].name.hasPrefix("Untitled, "))
+        #expect(s.sessionsWeek.map(\.folder) == ["/a", nil, nil])
+    }
+
+    // MARK: Comparing with before
+
+    @Test func comparesWithTheSameStretchBefore() {
+        let s = Summary.build(from: [
+            entry(date(1, 31, 12), 1),
+            entry(date(2, 1, 0), 10), entry(date(2, 20, 14, 59), 20), entry(date(2, 20, 15), 1000), // last month, until 20 February 15:00
+            entry(date(3, 6, 23, 59), 2000), entry(date(3, 7, 0), 100), entry(date(3, 13, 14, 59), 200), entry(date(3, 13, 15), 4000), // the 7 days before
+            entry(date(3, 19, 0), 5), entry(date(3, 19, 14, 59), 6), entry(date(3, 19, 15), 8000), // yesterday
+            entry(date(3, 20, 9), 7),
+        ], now: date(3, 20, 15), calendar: calendar)
+        #expect(s.previousDay?.output == 11)
+        #expect(s.previousWeek?.output == 300)
+        #expect(s.previousMonth?.output == 30)
+    }
+
+    @Test func doesNotCompareWithTimesTheLogsDoNotReach() {
+        let s = Summary.build(from: [entry(date(3, 7, 0), 1), entry(date(3, 20, 9), 7)], now: date(3, 20, 15), calendar: calendar)
+        #expect(s.previousDay == Usage(), "nothing yesterday is known, not unknown")
+        #expect(s.previousWeek?.output == 1)
+        #expect(s.previousMonth == nil)
+        let empty = Summary.build(from: [], now: date(3, 20, 15), calendar: calendar)
+        #expect(empty.previousDay == nil && empty.previousWeek == nil && empty.previousMonth == nil)
+    }
+
+    @Test func comparesALongMonthWithAShortOne() {
+        let s = Summary.build(from: [entry(date(2, 1, 0), 1), entry(date(2, 28, 11), 2), entry(date(2, 28, 13), 4)],
+                              now: date(3, 31, 12), calendar: calendar)
+        #expect(s.previousMonth?.output == 3)
+    }
+
+    @Test func wordsChanges() {
+        func change(_ now: Int, _ before: Int?) -> String? { Format.change(Usage(output: now), from: before.map { Usage(output: $0) }) }
+        #expect(change(140, 100) == "↑ 40%")
+        #expect(change(88, 100) == "↓ 12%")
+        #expect(change(0, 100) == "↓ 100%")
+        #expect(change(1004, 1000) == "= same")
+        #expect(change(999, 100) == "↑ 899%")
+        #expect(change(1200, 100) == "↑ 12×")
+        #expect(change(5, 0) == nil)
+        #expect(change(5, nil) == nil)
+    }
+
+    @Test func ranksThisMonthsCosts() {
+        let now = date(3, 20, 15)
+        func entry(_ model: String, _ project: String, _ when: Date, _ millions: Int) -> Entry {
+            Entry(key: UUID().uuidString, date: when, model: model, project: project, usage: Usage(output: millions * 1_000_000))
+        }
+        let s = Summary.build(from: [entry("claude-opus-5-6", "a", now, 1), entry("claude-haiku-4-5-20251001", "b", now, 5), entry("mystery", "b", now, 1),
+                                     entry("claude-opus-5-6", "c", date(2, 27, 9), 9)], now: now, calendar: calendar)
+        #expect(s.costByModel == [Spend(name: "claude-haiku-4-5-20251001", cost: 25), Spend(name: "claude-opus-5-6", cost: 20)])
+        #expect(s.costByProject == [Spend(name: "b", cost: 25), Spend(name: "a", cost: 20)])
     }
 
     @Test func costsAddUpAndNameWhatTheyLeaveOut() {

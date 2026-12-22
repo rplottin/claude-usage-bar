@@ -9,13 +9,14 @@ struct ClaudeUsageBarApp: App {
             UsagePanel()
                 .environmentObject(store)
         } label: {
-            // Today's Claude Code output tokens, under the plan limit closest to running out while that
-            // reading is current: never old percentages that look live.
-            let tokens = Format.tokens(store.summary.today.output)
-            if let percent = store.currentPlan?.menuTitle() {
-                Image(nsImage: MenuBarLabel.image(percent: percent, tokens: tokens))
+            // Only a current plan reading: never old percentages that look live.
+            let figures = store.menuBar.figures(plan: store.currentPlan, today: store.summary.today)
+            if let top = figures.top, let bottom = figures.bottom {
+                Image(nsImage: MenuBarLabel.image(top: top, bottom: bottom))
+            } else if let only = figures.top ?? figures.bottom {
+                Text("\(Image(systemName: "sparkle")) \(only)")
             } else {
-                Text("\(Image(systemName: "sparkle")) \(tokens)")
+                Image(systemName: "sparkle")
             }
         }
         .menuBarExtraStyle(.window)

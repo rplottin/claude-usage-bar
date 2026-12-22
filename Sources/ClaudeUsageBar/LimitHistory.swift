@@ -2,8 +2,8 @@ import Foundation
 
 /// The highest weekly plan usage seen in each plan week. The server only reports the current week,
 /// so this is saved between launches. It can miss usage while the app isn't running.
-struct LimitHistory: Codable, Equatable {
-    struct Week: Codable, Equatable, Identifiable {
+struct LimitHistory: Codable, Equatable, Sendable {
+    struct Week: Codable, Equatable, Identifiable, Sendable {
         let resetsAt: Date
         var peak: Double
         var id: Date { resetsAt }

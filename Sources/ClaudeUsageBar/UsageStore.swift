@@ -9,6 +9,7 @@ final class UsageStore: ObservableObject {
         var fetchPlan: @Sendable () async throws -> PlanUsage = { try await PlanUsageClient.fetch() }
         var renewLogin: @Sendable () async throws -> Void = { try await ClaudeCLI.renewLogin() }
         var openLogin: @MainActor () throws -> Void = { try ClaudeCLI.openLogin() }
+        var continueSession: @MainActor (_ id: String, _ folder: String) throws -> Void = { try ClaudeCLI.continueSession($0, in: $1) }
         var askToNotify: @Sendable () async throws -> Bool = { try await Notifier.shared.requestPermission() }
         var notify: @Sendable (Alert) async throws -> Void = { try await Notifier.shared.send($0) }
         /// How often, and how many times, to look for the new login while signing in (10 minutes).
@@ -18,12 +19,17 @@ final class UsageStore: ObservableObject {
     }
 
     @Published private(set) var summary = Summary()
+    @Published var menuBar: MenuBarSettings {
+        didSet { defaults.set(try? JSONEncoder().encode(menuBar), forKey: "menuBar") }
+    }
     @Published private(set) var isRefreshing = false
     /// The last plan limits fetched successfully. Kept when a later fetch fails, so the panel can
     /// show them as last known; `currentPlan` is what may be presented as live.
     @Published private(set) var plan: PlanUsage?
     @Published private(set) var planError: String?
     @Published private(set) var login = Login.fine
+    /// Why the last session clicked couldn't be continued.
+    @Published private(set) var sessionError: String?
 
     @Published private(set) var limitHistory: LimitHistory
     @Published private(set) var alertsOn: Bool
@@ -42,6 +48,7 @@ final class UsageStore: ObservableObject {
     private var lastRenewal = Date.distantPast
     private var lastPlanCheck = Date.distantPast
     private var planCheck: Task<Void, Never>?
+    private var tokenScan: Task<Void, Never>?
     /// Set while the server limits how often plan usage may be checked. Nothing asks before then.
     private(set) var retryAt: Date?
     private var timesLimited = 0
@@ -59,6 +66,7 @@ final class UsageStore: ObservableObject {
         alertsOn = defaults.bool(forKey: "alertsOn")
         alerts = saved("alertsSent") ?? LimitAlerts()
         alertSettings = saved("alertSettings") ?? AlertSettings()
+        menuBar = saved("menuBar") ?? MenuBarSettings()
         limitHistory = saved("limitHistory") ?? LimitHistory()
         guard autoRefresh else { return }
         refreshAll()
@@ -91,17 +99,46 @@ final class UsageStore: ObservableObject {
         return services.now().timeIntervalSince(lastPlanCheck) >= 2 * 60 ? refreshPlan() : Task {}
     }
 
-    func refreshTokens() {
-        guard !isRefreshing else { return }
+    @discardableResult
+    func refreshTokens() -> Task<Void, Never> {
+        if let tokenScan { return tokenScan }
         isRefreshing = true
-        let scanner = scanner
-        queue.async {
-            let entries = scanner.scan()
-            let summary = Summary.build(from: entries, titles: scanner.titles)
-            DispatchQueue.main.async {
-                self.summary = summary
-                self.isRefreshing = false
+        let scan = Task {
+            let scanner = scanner, queue = queue, now = services.now(), week = weekToSummarize(at: now)
+            let (summary, ended) = await withCheckedContinuation { done in
+                queue.async {
+                    let entries = scanner.scan()
+                    let summary = Summary.build(from: entries, titles: scanner.titles, folders: scanner.folders, now: now)
+                    done.resume(returning: (summary, week.map { WeekSummary($0, entries: entries) }))
+                }
             }
+            self.summary = summary
+            isRefreshing = false
+            tokenScan = nil
+            if let week, let ended { await send(ended, for: week) }
+        }
+        tokenScan = scan
+        return scan
+    }
+
+    /// The plan week that has just ended, if its summary is wanted and hasn't been sent. After two
+    /// days it's no longer news.
+    private func weekToSummarize(at now: Date) -> LimitHistory.Week? {
+        guard alertsOn, alertSettings.weekSummary,
+              let week = limitHistory.weeks.last(where: { $0.resetsAt <= now }),
+              now.timeIntervalSince(week.resetsAt) < 2 * 24 * 3600,
+              week.resetsAt > defaults.object(forKey: "weekSummarized") as? Date ?? .distantPast else { return nil }
+        return week
+    }
+
+    private func send(_ summary: WeekSummary, for week: LimitHistory.Week) async {
+        let before = defaults.object(forKey: "weekSummarized")
+        defaults.set(week.resetsAt, forKey: "weekSummarized")
+        do {
+            try await services.notify(summary.alert)
+        } catch {
+            defaults.set(before, forKey: "weekSummarized") // not shown, so try again
+            alertsBlocked = true
         }
     }
 
@@ -150,6 +187,16 @@ final class UsageStore: ObservableObject {
                 if login == .fine { return }
             }
             if login == .signingIn { login = .needed }
+        }
+    }
+
+    func continueSession(_ session: Ranked) {
+        do {
+            guard let folder = session.folder else { throw ClaudeCLI.Failure.unknownSession }
+            try services.continueSession(session.id, folder)
+            sessionError = nil
+        } catch {
+            sessionError = error.localizedDescription
         }
     }
 

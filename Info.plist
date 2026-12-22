@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>Claude Usage Bar</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>io.github.rplottin.ClaudeUsageBar</string>
     <key>CFBundleExecutable</key><string>ClaudeUsageBar</string>
     <key>CFBundlePackageType</key><string>APPL</string>

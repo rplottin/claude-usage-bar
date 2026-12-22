@@ -18,6 +18,7 @@ struct AlertSettings: Codable, Equatable {
     var weekly = true
     var extraUsage = true
     var forecast = true
+    var weekSummary = true
 
     var levels: [Int] { Set([first, second].compactMap { $0 }).sorted() }
     /// "75% and 90%", or "75%".
@@ -31,6 +32,20 @@ struct AlertSettings: Codable, Equatable {
         case "extra_usage": return extraUsage
         default: return weekly
         }
+    }
+}
+
+extension AlertSettings {
+    /// Settings saved by an earlier version lack the newer ones, which then keep their defaults.
+    init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        first = try saved.decodeIfPresent(Int.self, forKey: .first) ?? first
+        second = try saved.decodeIfPresent(Int.self, forKey: .second) // left out when there is none
+        session = try saved.decodeIfPresent(Bool.self, forKey: .session) ?? session
+        weekly = try saved.decodeIfPresent(Bool.self, forKey: .weekly) ?? weekly
+        extraUsage = try saved.decodeIfPresent(Bool.self, forKey: .extraUsage) ?? extraUsage
+        forecast = try saved.decodeIfPresent(Bool.self, forKey: .forecast) ?? forecast
+        weekSummary = try saved.decodeIfPresent(Bool.self, forKey: .weekSummary) ?? weekSummary
     }
 }
 

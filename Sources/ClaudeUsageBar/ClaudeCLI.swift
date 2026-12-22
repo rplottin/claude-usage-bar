@@ -4,12 +4,14 @@ import AppKit
 /// refreshes that login's token itself: that would rotate it behind Claude Code's back.
 enum ClaudeCLI {
     enum Failure: LocalizedError {
-        case notInstalled, couldNotOpenTerminal
+        case notInstalled, couldNotOpenTerminal, folderMissing(String), unknownSession
 
         var errorDescription: String? {
             switch self {
-            case .notInstalled: return "Couldn't find the claude command. Install Claude Code to log in."
-            case .couldNotOpenTerminal: return "Couldn't open Terminal to log in."
+            case .notInstalled: return "Couldn't find the claude command. Install Claude Code first."
+            case .couldNotOpenTerminal: return "Couldn't open Terminal."
+            case .folderMissing(let folder): return "The session's folder is gone: \(folder)"
+            case .unknownSession: return "This session can't be continued."
             }
         }
     }
@@ -52,16 +54,41 @@ enum ClaudeCLI {
 
     static func loginScript() throws -> URL {
         guard let claude = find() else { throw Failure.notInstalled }
-        let script = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Log in to Claude Code.command")
-        let quoted = "'" + claude.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        try """
-        #!/bin/zsh
-        \(quoted) auth login
+        return try script(named: "Log in to Claude Code", """
+        \(quoted(claude.path)) auth login
         echo
         echo "You can close this window."
-        """.write(to: script, atomically: true, encoding: .utf8)
+        """)
+    }
+
+    /// Continues a session in Terminal, as a copy with its whole history. Two programs writing to
+    /// one session can lose messages, and it may still be open in another window or the Claude app.
+    static func continueSession(_ id: String, in folder: String) throws {
+        guard NSWorkspace.shared.open(try sessionScript(id, in: folder)) else { throw Failure.couldNotOpenTerminal }
+    }
+
+    static func sessionScript(_ id: String, in folder: String, claude: URL? = find()) throws -> URL {
+        guard UUID(uuidString: id) != nil else { throw Failure.unknownSession }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue else {
+            throw Failure.folderMissing(folder)
+        }
+        guard let claude else { throw Failure.notInstalled }
+        return try script(named: "Continue Claude session", """
+        cd \(quoted(folder)) || exit 1
+        exec \(quoted(claude.path)) --resume \(id) --fork-session
+        """)
+    }
+
+    private static func script(named name: String, _ commands: String) throws -> URL {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).command")
+        try "#!/bin/zsh\n\(commands)\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         return script
+    }
+
+    /// For the shell, whatever the text contains.
+    private static func quoted(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

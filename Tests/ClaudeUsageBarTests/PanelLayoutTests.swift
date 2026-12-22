@@ -37,6 +37,14 @@ final class PanelLayoutTests {
         #expect(height() <= open - atLeast)
     }
 
+    @Test(arguments: ["types", "days", "history"])
+    func sectionsCanBeHidden(key: String) {
+        setSections(open: false)
+        let shown = height()
+        defaults.set(false, forKey: "shown.\(key)")
+        #expect(height() <= shown - 25, "its title goes too, and the space around it")
+    }
+
     @Test func tokenTypesAndHistoryStartClosed() {
         let atFirst = height()
         setSections(open: false)
