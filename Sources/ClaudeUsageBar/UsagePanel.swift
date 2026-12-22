@@ -222,6 +222,8 @@ private struct PlanSection: View {
                 Self.progress("Renewing your Claude Code login…")
             case .signingIn:
                 Self.progress("Finish signing in from the Terminal window. This panel updates by itself.")
+                // The app can't tell when that window is closed early, so always leave a way back in.
+                Button("Open sign-in again") { store.logIn() }
             case .fine, .needed:
                 if let error = store.planError {
                     Label(error, systemImage: "exclamationmark.triangle")

@@ -67,6 +67,7 @@ final class UsageStore: ObservableObject {
             try ClaudeCLI.openLogin()
         } catch {
             planError = error.localizedDescription
+            login = .needed
             return
         }
         login = .signingIn
