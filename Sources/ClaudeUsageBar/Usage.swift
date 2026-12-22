@@ -33,10 +33,11 @@ struct Entry {
     var usage: Usage
 }
 
-struct DayPoint: Identifiable {
-    let day: Date
+/// Usage in the day, week or month that starts at `start`.
+struct Period: Identifiable {
+    let start: Date
     let usage: Usage
-    var id: Date { day }
+    var id: Date { start }
 }
 
 struct Ranked: Identifiable {
@@ -49,7 +50,11 @@ struct Summary {
     var today = Usage()
     var week = Usage()
     var month = Usage()
-    var last7: [DayPoint] = []
+    var last7: [Period] = []
+    /// Calendar weeks and months, oldest first, ending with the current one.
+    var last12Weeks: [Period] = []
+    var last12Months: [Period] = []
+    /// Ranked by output tokens, like every headline figure: cache reads would drown out the rest.
     var modelsToday: [Ranked] = []
     var projectsWeek: [Ranked] = []
     var updated: Date?
@@ -65,14 +70,14 @@ struct Summary {
         var projects: [String: Int] = [:]
 
         for e in entries {
+            days[cal.startOfDay(for: e.date), default: Usage()] += e.usage
             if e.date >= startToday {
                 s.today += e.usage
-                models[e.model, default: 0] += e.usage.total
+                models[e.model, default: 0] += e.usage.output
             }
             if e.date >= start7 {
                 s.week += e.usage
-                days[cal.startOfDay(for: e.date), default: Usage()] += e.usage
-                projects[e.project, default: 0] += e.usage.total
+                projects[e.project, default: 0] += e.usage.output
             }
             if e.date >= startMonth {
                 s.month += e.usage
@@ -81,16 +86,33 @@ struct Summary {
 
         s.last7 = (0..<7).map { i in
             let d = cal.date(byAdding: .day, value: i, to: start7)!
-            return DayPoint(day: d, usage: days[d] ?? Usage())
+            return Period(start: d, usage: days[d] ?? Usage())
         }
+        s.last12Weeks = periods(12, of: .weekOfYear, days: days, now: now, calendar: cal)
+        s.last12Months = periods(12, of: .month, days: days, now: now, calendar: cal)
         s.modelsToday = ranked(models, limit: 4)
         s.projectsWeek = ranked(projects, limit: 5)
         s.updated = now
         return s
     }
 
+    private static func periods(_ count: Int, of unit: Calendar.Component, days: [Date: Usage],
+                                now: Date, calendar cal: Calendar) -> [Period] {
+        var totals: [Date: Usage] = [:]
+        for (day, usage) in days {
+            totals[cal.dateInterval(of: unit, for: day)!.start, default: Usage()] += usage
+        }
+        let current = cal.dateInterval(of: unit, for: now)!.start
+        return (1 - count...0).map { offset in
+            // Step back from the current period, then snap to the start of the one landed in.
+            let start = cal.dateInterval(of: unit, for: cal.date(byAdding: unit, value: offset, to: current)!)!.start
+            return Period(start: start, usage: totals[start] ?? Usage())
+        }
+    }
+
     private static func ranked(_ dict: [String: Int], limit: Int) -> [Ranked] {
-        dict.sorted { $0.value > $1.value }
+        dict.filter { $0.value > 0 }
+            .sorted { ($1.value, $0.key) < ($0.value, $1.key) } // ties by name, so rows don't swap places
             .prefix(limit)
             .map { Ranked(name: $0.key, tokens: $0.value) }
     }
@@ -116,6 +138,18 @@ enum Format {
             return h > 0 ? "in \(h)h \(m)m" : "in \(m)m"
         }
         return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    /// "about 55% at this pace", "full around 14:30 at this pace" or "full on Friday at this pace".
+    static func forecast(_ forecast: Forecast, now: Date = Date()) -> String {
+        switch forecast {
+        case .endsAt(let percent):
+            return "about \(percent)% at this pace"
+        case .full(let date) where date.timeIntervalSince(now) < 12 * 3600:
+            return "full around \(date.formatted(date: .omitted, time: .shortened)) at this pace"
+        case .full(let date):
+            return "full on \(date.formatted(.dateTime.weekday(.wide))) at this pace"
+        }
     }
 
     static func model(_ name: String) -> String {

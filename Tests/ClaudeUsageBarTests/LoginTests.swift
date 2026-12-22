@@ -33,6 +33,7 @@ struct LoginTests {
     }
 
     private let backend = Backend()
+    private let temporary = TemporaryDefaults()
 
     private func makeStore(_ answers: Result<PlanUsage, Error>..., pollLimit: Int = 3) -> UsageStore {
         backend.answers = answers
@@ -40,7 +41,7 @@ struct LoginTests {
         return UsageStore(
             services: .init(fetchPlan: { try await backend.fetch() }, renewLogin: { try await backend.renew() },
                             openLogin: { try backend.open() }, loginPollInterval: .milliseconds(1), loginPollLimit: pollLimit),
-            scanner: LogScanner(root: URL(fileURLWithPath: "/nonexistent")), autoRefresh: false)
+            scanner: LogScanner(root: URL(fileURLWithPath: "/nonexistent")), defaults: temporary.defaults, autoRefresh: false)
     }
 
     private func plan(_ percent: Double = 34, age: TimeInterval = 0) -> PlanUsage {

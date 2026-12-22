@@ -1,6 +1,6 @@
 import AppKit
 
-/// The menu bar item's image: plan percentage above today's tokens. Stacked because the two side
+/// The menu bar item's image: plan percentage above today's output tokens. Stacked because the two side
 /// by side are wide enough that macOS hides the item beside a MacBook's notch. Drawn as an image
 /// because menu bar labels only show text on one line.
 enum MenuBarLabel {
@@ -23,7 +23,7 @@ enum MenuBarLabel {
             return true
         }
         image.isTemplate = true // follows the menu bar's light or dark appearance
-        image.accessibilityDescription = "\(percent) of plan limit, \(tokens) tokens today"
+        image.accessibilityDescription = "\(percent) of plan limit, \(tokens) output tokens today"
         return image
     }
 

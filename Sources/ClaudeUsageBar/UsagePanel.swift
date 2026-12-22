@@ -42,15 +42,18 @@ struct UsagePanel: View {
 
             Divider()
 
-            Text("Claude Code tokens on this Mac").font(.subheadline.weight(.semibold))
-
-            HStack(spacing: 8) {
-                StatTile(title: "Today", value: s.today.total)
-                StatTile(title: "Last 7 days", value: s.week.total)
-                StatTile(title: "This month", value: s.month.total)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Claude Code output on this Mac").font(.subheadline.weight(.semibold))
+                Text("Tokens Claude wrote. Totals add input and cache.").font(.caption).foregroundStyle(.secondary)
             }
 
-            Section(title: "Today by token type") {
+            HStack(spacing: 8) {
+                StatTile(title: "Today", usage: s.today)
+                StatTile(title: "Last 7 days", usage: s.week)
+                StatTile(title: "This month", usage: s.month)
+            }
+
+            Section("Today by token type", key: "types", openAtFirst: false) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                     row("Input", s.today.input)
                     row("Output", s.today.output)
@@ -59,32 +62,31 @@ struct UsagePanel: View {
                 }
             }
 
-            Section(title: "Last 7 days") {
+            Section("Last 7 days", key: "days") {
                 Chart(s.last7) { p in
-                    BarMark(x: .value("Day", p.day, unit: .day),
-                            y: .value("Tokens", p.usage.total))
+                    BarMark(x: .value("Day", p.start, unit: .day),
+                            y: .value("Output tokens", p.usage.output))
                 }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
                     }
                 }
-                .chartYAxis {
-                    AxisMarks { v in
-                        AxisGridLine()
-                        AxisValueLabel { if let n = v.as(Int.self) { Text(Format.tokens(n)) } }
-                    }
-                }
+                .chartYAxis { tokenAxis() }
                 .frame(height: 110)
             }
 
+            Section("History", key: "history", openAtFirst: false) {
+                HistoryView(summary: s, limits: store.limitHistory)
+            }
+
             if !s.modelsToday.isEmpty {
-                RankList(title: "Models today", items: s.modelsToday.map {
+                RankList(title: "Models today", key: "models", items: s.modelsToday.map {
                     Ranked(name: Format.model($0.name), tokens: $0.tokens)
                 })
             }
             if !s.projectsWeek.isEmpty {
-                RankList(title: "Projects, last 7 days", items: s.projectsWeek)
+                RankList(title: "Projects, last 7 days", key: "projects", items: s.projectsWeek)
             }
         }
     }
@@ -167,37 +169,126 @@ private struct PanelLayout: Layout {
 
 private struct StatTile: View {
     let title: String
-    let value: Int
+    let usage: Usage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(Format.tokens(value)).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(Format.tokens(usage.output)).font(.title3.weight(.semibold)).monospacedDigit()
+            Text("\(Format.tokens(usage.total)) total").font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
+        .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
+/// A titled part of the panel that opens and closes when its title is clicked, and stays that way.
 private struct Section<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
+    private let title: String
+    private let content: Content
+    @AppStorage private var isOpen: Bool
+
+    init(_ title: String, key: String, openAtFirst: Bool = true, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+        _isOpen = AppStorage(wrappedValue: openAtFirst, "section.\(key)")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline.weight(.medium))
-            content
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 4) {
+                    Text(title).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? "Open" : "Closed")
+            if isOpen { content }
+        }
+    }
+}
+
+private func tokenAxis() -> some AxisContent {
+    AxisMarks { v in
+        AxisGridLine()
+        AxisValueLabel { if let n = v.as(Int.self) { Text(Format.tokens(n)) } }
+    }
+}
+
+private struct HistoryView: View {
+    let summary: Summary
+    let limits: LimitHistory
+    @AppStorage("historyByMonth") private var byMonth = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Show", selection: $byMonth) {
+                Text("12 weeks").tag(false)
+                Text("12 months").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Chart(byMonth ? summary.last12Months : summary.last12Weeks) { p in
+                BarMark(x: .value(byMonth ? "Month" : "Week", p.start, unit: byMonth ? .month : .weekOfYear),
+                        y: .value("Output tokens", p.usage.output))
+            }
+            .chartXAxis {
+                if byMonth {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisValueLabel(format: .dateTime.month(.narrow), centered: true)
+                    }
+                } else {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.month(.abbreviated))
+                    }
+                }
+            }
+            .chartYAxis { tokenAxis() }
+            .frame(height: 100)
+
+            if let latest = limits.weeks.last {
+                Text("Weekly plan limit, highest reached").font(.caption).foregroundStyle(.secondary)
+                Chart(limits.weeks.suffix(12)) { week in
+                    BarMark(x: .value("Week ending", week.resetsAt), y: .value("Percent", min(week.peak, 100)), width: 14)
+                        .foregroundStyle(PlanSection.color(for: week.peak))
+                }
+                .chartXScale(domain: latest.resetsAt.addingTimeInterval(-11.5 * 7 * 86400)...latest.resetsAt.addingTimeInterval(3.5 * 86400))
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.month(.abbreviated))
+                    }
+                }
+                .chartYScale(domain: 0...100)
+                .chartYAxis {
+                    AxisMarks(values: [0, 50, 100]) { v in
+                        AxisGridLine()
+                        AxisValueLabel { if let n = v.as(Int.self) { Text("\(n)%") } }
+                    }
+                }
+                .frame(height: 70)
+            }
         }
     }
 }
 
 private struct RankList: View {
     let title: String
+    let key: String
     let items: [Ranked]
 
     var body: some View {
-        Section(title: title) {
+        Section(title, key: key) {
             let top = max(items.first?.tokens ?? 1, 1)
             VStack(spacing: 4) {
                 ForEach(items) { item in
@@ -223,6 +314,7 @@ private struct RankList: View {
 private struct LimitRow: View {
     let limit: PlanUsage.Limit
     let isCurrent: Bool
+    let forecast: Forecast?
 
     var body: some View {
         let hasReset = limit.hasReset()
@@ -238,11 +330,23 @@ private struct LimitRow: View {
             ProgressView(value: hasReset ? 0 : min(limit.percent, 100), total: 100)
                 .tint(isCurrent ? PlanSection.color(for: limit.percent) : Color.secondary)
             if let reset = limit.resetsAt, !hasReset {
-                Text("Resets \(Format.reset(reset))").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 0) {
+                    Text("Resets \(Format.reset(reset))").foregroundStyle(.secondary)
+                    if let forecast {
+                        Text(" · \(Format.forecast(forecast))").foregroundStyle(forecastColor(forecast))
+                    }
+                }
+                .font(.caption)
+                .lineLimit(1)
             }
         }
         .foregroundStyle(isCurrent ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
     }
+}
+
+private func forecastColor(_ forecast: Forecast) -> Color {
+    if case .full = forecast { return .orange }
+    return .secondary
 }
 
 private struct ExtraUsageRow: View {
@@ -281,7 +385,9 @@ private struct PlanSection: View {
             }
 
             if let plan = store.plan {
-                ForEach(plan.limits) { LimitRow(limit: $0, isCurrent: isCurrent) }
+                ForEach(plan.limits) {
+                    LimitRow(limit: $0, isCurrent: isCurrent, forecast: isCurrent ? $0.forecast(readAt: plan.fetched) : nil)
+                }
                 if let extra = plan.extraUsage { ExtraUsageRow(extra: extra, isCurrent: isCurrent) }
 
                 let shares = plan.weeklyByApp.filter { $0.percentOfLimit > 0 }

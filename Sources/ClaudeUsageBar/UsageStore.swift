@@ -24,6 +24,7 @@ final class UsageStore: ObservableObject {
     @Published private(set) var planError: String?
     @Published private(set) var login = Login.fine
 
+    @Published private(set) var limitHistory: LimitHistory
     @Published private(set) var alertsOn: Bool
     /// Alerts were asked for, but macOS doesn't let this app show notifications.
     @Published private(set) var alertsBlocked = false
@@ -43,8 +44,12 @@ final class UsageStore: ObservableObject {
         self.services = services
         self.scanner = scanner
         self.defaults = defaults
+        func saved<T: Decodable>(_ key: String) -> T? {
+            defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+        }
         alertsOn = defaults.bool(forKey: "alertsOn")
-        alerts = defaults.data(forKey: "alertsSent").flatMap { try? JSONDecoder().decode(LimitAlerts.self, from: $0) } ?? LimitAlerts()
+        alerts = saved("alertsSent") ?? LimitAlerts()
+        limitHistory = saved("limitHistory") ?? LimitHistory()
         guard autoRefresh else { return }
         refreshAll()
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -156,6 +161,8 @@ final class UsageStore: ObservableObject {
             planError = nil
             login = .fine
             loginWatch?.cancel()
+            limitHistory.record(plan)
+            defaults.set(try? JSONEncoder().encode(limitHistory), forKey: "limitHistory")
             await sendAlerts(for: plan)
         } catch PlanUsageClient.Failure.expired where mayRenew && login != .signingIn {
             // Asking Claude Code for its login status makes it renew the token itself

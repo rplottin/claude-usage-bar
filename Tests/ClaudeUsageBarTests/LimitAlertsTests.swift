@@ -126,16 +126,14 @@ final class AlertSettingTests {
     }
 
     private let center = Center()
-    private let suite = "ClaudeUsageBarTests-\(UUID().uuidString)"
-
-    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    private let temporary = TemporaryDefaults()
 
     private func makeStore() -> UsageStore {
         let center = center
         return UsageStore(services: .init(fetchPlan: { await center.plan() }, renewLogin: {}, openLogin: {},
                                           askToNotify: { await center.ask() }, notify: { try await center.show($0) }),
                           scanner: LogScanner(root: URL(fileURLWithPath: "/nonexistent")),
-                          defaults: UserDefaults(suiteName: suite)!, autoRefresh: false)
+                          defaults: temporary.defaults, autoRefresh: false)
     }
 
     @Test func offUntilTurnedOn() async {

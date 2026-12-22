@@ -134,6 +134,55 @@ struct SummaryTests {
         #expect(s.last7.map(\.usage.total) == [5, 6, 7, 8, 9, 10, 11])
     }
 
+    @Test func weeksStartOnTheCalendarsFirstDay() {
+        var monday = calendar
+        monday.firstWeekday = 2
+        // Sunday 15 March and Monday 16 March 2026.
+        let entries = [entry(date(3, 15, 23, 59), 1), entry(date(3, 16, 0), 10), entry(date(3, 20, 9), 100)]
+        let s = Summary.build(from: entries, now: date(3, 20, 15), calendar: monday)
+        #expect(s.last12Weeks.count == 12)
+        #expect(s.last12Weeks.suffix(2).map(\.usage.total) == [1, 110])
+        #expect(s.last12Weeks.last?.start == date(3, 16, 0))
+
+        var sunday = calendar
+        sunday.firstWeekday = 1
+        #expect(Summary.build(from: entries, now: date(3, 20, 15), calendar: sunday).last12Weeks.last?.usage.total == 111)
+    }
+
+    @Test func monthsRunOverTheNewYearAndDropAnythingOlder() {
+        let s = Summary.build(from: [entry(date(2, 28, 12, year: 2025), 1), entry(date(3, 1, 0, year: 2025), 10),
+                                     entry(date(12, 31, 23, 59, year: 2025), 100), entry(date(2, 1, 0), 1000)],
+                              now: date(2, 28, 15), calendar: calendar)
+        #expect(s.last12Months.map(\.usage.total) == [10, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 1000])
+        #expect(s.last12Months.first?.start == date(3, 1, 0, year: 2025))
+    }
+
+    /// Every period must have its own start, or bars would merge: checked on days that tend to
+    /// break date arithmetic (month ends, clock changes, the new year).
+    @Test(arguments: [(1, 1), (1, 31), (3, 8), (3, 31), (5, 31), (11, 1), (12, 31)])
+    func historyPeriodsAreDistinctAndEndNow(month: Int, day: Int) {
+        let now = date(month, day, 23, 30)
+        let s = Summary.build(from: [entry(now, 7)], now: now, calendar: calendar)
+        for periods in [s.last12Weeks, s.last12Months] {
+            #expect(Set(periods.map(\.start)).count == 12)
+            #expect(periods.map(\.start) == periods.map(\.start).sorted())
+            #expect(periods.map(\.usage.total) == Array(repeating: 0, count: 11) + [7])
+        }
+    }
+
+    @Test func topListsRankByOutputAndLeaveOutZeros() {
+        let now = date(3, 20, 15)
+        func entry(_ name: String, _ usage: Usage) -> Entry {
+            Entry(key: name, date: now, model: name, project: name, usage: usage)
+        }
+        let s = Summary.build(from: [entry("mostly cache", Usage(output: 5, cacheRead: 1_000_000)), entry("writer", Usage(output: 50)),
+                                     entry("a tie", Usage(output: 5)), entry("silent", Usage(input: 9))], now: now, calendar: calendar)
+        for list in [s.modelsToday, s.projectsWeek] {
+            #expect(list.map(\.name) == ["writer", "a tie", "mostly cache"])
+            #expect(list.map(\.tokens) == [50, 5, 5])
+        }
+    }
+
     @Test func topListsAreSortedAndLimited() {
         let now = date(3, 20, 15)
         let entries = (1...6).map { entry(now, $0, model: "model-\($0)", project: "project-\($0)") }

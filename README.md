@@ -5,23 +5,32 @@ Claude Code has used on this Mac.
 
 ## What it shows
 
-**In the menu bar:** the plan limit closest to running out, with today's Claude Code tokens
+**In the menu bar:** the plan limit closest to running out, with today's Claude Code output tokens
 underneath. If there is no plan reading from the last 15 minutes, only the tokens are shown.
 
 **In the panel** (click the menu bar item):
 
 - Session (5-hour) and weekly plan limits, with reset times. These cover all Claude apps.
+- A forecast for each limit: how full it will be at the reset, or when it will run out, if you carry
+  on at the average pace since the last reset. It appears after a tenth of the time has passed: half
+  an hour into a session, or about 17 hours into a week.
 - Extra-usage spend this month against its cap, if your account has extra usage turned on.
 - This week's usage by app, as a share of the weekly limit.
-- Claude Code tokens on this Mac: today, last 7 days and this month.
-- Today's tokens by type, a 7-day chart, and the top models and projects.
+- Claude Code output on this Mac: today, last 7 days and this month.
+- Today's tokens by type, a 7-day chart, history, and the top models and projects. Click a title to
+  open or close its section.
+
+**History** shows output for the last 12 weeks or months, and the highest point your weekly plan limit
+reached each week. Output comes from Claude Code's logs, which it deletes after 30 days unless you
+raise `cleanupPeriodDays` in its settings. The weekly highs are recorded only while the app runs,
+starting from when you first use this version.
 
 **As notifications**, if you tick **Alert me at 75% and 90% of a limit** in the panel: one alert each
 time a plan limit or your extra-usage cap passes 75% and 90%, and one when a plan limit that passed
 90% resets. macOS asks for permission the first time.
 
-Token totals include cache reads, which usually make up most of the count. They are not a measure
-of cost.
+The main figures count output tokens: what Claude wrote. The totals beside them add input and cache,
+and are mostly cache reads. Neither is a measure of cost.
 
 ## Install
 
@@ -72,8 +81,8 @@ it only to `api.anthropic.com`, and never changes it.
 ./test.sh
 ```
 
-They cover token counting, plan limits, stale readings, alerts, login handling and the panel's
-height, using made-up logs and stand-ins for the server, the `claude` command and notifications. They
+They cover token counting, history, plan limits, forecasts, stale readings, alerts, login handling and
+the panel's height, using made-up logs and stand-ins for the server, the `claude` command and notifications. They
 never touch your real logs or login. How the panel looks and the real browser sign-in are not covered.
 
 ## Code
@@ -86,6 +95,7 @@ The app is in `Sources/ClaudeUsageBar`, and its tests are in `Tests`:
 | `UsagePanel.swift` | Panel |
 | `UsageStore.swift` | State, refresh timers and login handling |
 | `LogScanner.swift`, `Usage.swift` | Reading session logs and adding up tokens |
-| `PlanUsage.swift` | Plan limits |
+| `PlanUsage.swift`, `Forecast.swift` | Plan limits, and where they are heading |
+| `LimitHistory.swift` | Each week's highest plan usage |
 | `LimitAlerts.swift`, `Notifier.swift` | Deciding when to alert, and showing notifications |
 | `ClaudeCLI.swift` | Renewing the login and signing in through Claude Code |
