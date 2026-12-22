@@ -9,10 +9,14 @@ struct ClaudeUsageBarApp: App {
             UsagePanel()
                 .environmentObject(store)
         } label: {
-            // The plan limit closest to running out while the reading is current, otherwise
-            // today's Claude Code tokens: never old percentages that look live.
-            let text = store.currentPlan?.menuTitle() ?? Format.tokens(store.summary.today.total)
-            Text("\(Image(systemName: "sparkle")) \(text)")
+            // Today's Claude Code tokens, under the plan limit closest to running out while that
+            // reading is current: never old percentages that look live.
+            let tokens = Format.tokens(store.summary.today.total)
+            if let percent = store.currentPlan?.menuTitle() {
+                Image(nsImage: MenuBarLabel.image(percent: percent, tokens: tokens))
+            } else {
+                Text("\(Image(systemName: "sparkle")) \(tokens)")
+            }
         }
         .menuBarExtraStyle(.window)
     }
