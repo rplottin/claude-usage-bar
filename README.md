@@ -17,17 +17,26 @@ underneath. If there is no plan reading from the last 15 minutes, only the token
 - Extra-usage spend this month against its cap, if your account has extra usage turned on.
 - This week's usage by app, as a share of the weekly limit.
 - Claude Code output on this Mac: today, last 7 days and this month.
-- Today's tokens by type, a 7-day chart, history, and the top models and projects. Click a title to
-  open or close its section.
+- Today's tokens by type, a 7-day chart, history, and the top models, projects and sessions. Click a
+  title to open or close its section.
+- An estimate of what those tokens would have cost through the API.
 
 **History** shows output for the last 12 weeks or months, and the highest point your weekly plan limit
 reached each week. Output comes from Claude Code's logs, which it deletes after 30 days unless you
 raise `cleanupPeriodDays` in its settings. The weekly highs are recorded only while the app runs,
-starting from when you first use this version.
+starting from when you first use this version. **Export** saves every day or month in the logs as a CSV
+file for a spreadsheet.
 
-**As notifications**, if you tick **Alert me at 75% and 90% of a limit** in the panel: one alert each
-time a plan limit or your extra-usage cap passes 75% and 90%, and one when a plan limit that passed
-90% resets. macOS asks for permission the first time.
+**Estimated API cost** uses the list prices in `Pricing.swift`, which have to be updated by hand. It
+covers tokens only, and names any model whose price it doesn't know. It isn't what you pay: that's your
+plan.
+
+**As notifications**, if you tick **Alert me at 75% and 90% of a limit** in the panel. macOS asks for
+permission the first time. The gear beside it sets the levels and which limits count. You get one alert:
+
+- each time a plan limit or your extra-usage cap passes one of the levels;
+- when a plan limit that is at least half used is on course to run out well before it resets;
+- when a plan limit that passed the highest level resets.
 
 The main figures count output tokens: what Claude wrote. The totals beside them add input and cache,
 and are mostly cache reads. Neither is a measure of cost.
@@ -49,11 +58,12 @@ copy) and opens it. To start it automatically, tick **Launch at login** in the p
 
 | Data | Source | Refreshed |
 | --- | --- | --- |
-| Tokens | Claude Code's session logs in `~/.claude/projects` | Every minute |
-| Plan limits | The endpoint behind Claude Code's `/usage` command | Every 5 minutes |
+| Tokens | Claude Code's session logs in `~/.claude/projects` | Every minute, and when the panel opens |
+| Plan limits | The endpoint behind Claude Code's `/usage` command | Every 5 minutes, and when the panel opens if they are over 2 minutes old |
 
 The plan limits endpoint is undocumented, so it may change without notice. If it does, the panel
-shows an error and the token counts keep working.
+shows an error and the token counts keep working. If the server says the app is asking too often, the app
+waits 5 minutes, then 10, 20 and 40, or as long as the server asks. **Refresh** doesn't cut that short.
 
 ### Login
 
@@ -81,8 +91,10 @@ it only to `api.anthropic.com`, and never changes it.
 ./test.sh
 ```
 
-They cover token counting, history, plan limits, forecasts, stale readings, alerts, login handling and
-the panel's height, using made-up logs and stand-ins for the server, the `claude` command and notifications. They
+GitHub also runs them on every push to `main` and every pull request.
+
+They cover token counting, history, costs, export, plan limits, rate limits, forecasts, stale readings,
+alerts, login handling and the panel's height, using made-up logs and stand-ins for the server, the `claude` command and notifications. They
 never touch your real logs or login. How the panel looks and the real browser sign-in are not covered.
 
 ## Code
@@ -96,6 +108,7 @@ The app is in `Sources/ClaudeUsageBar`, and its tests are in `Tests`:
 | `UsageStore.swift` | State, refresh timers and login handling |
 | `LogScanner.swift`, `Usage.swift` | Reading session logs and adding up tokens |
 | `PlanUsage.swift`, `Forecast.swift` | Plan limits, and where they are heading |
+| `Pricing.swift`, `UsageExport.swift` | Estimated cost, and saving totals as a spreadsheet file |
 | `LimitHistory.swift` | Each week's highest plan usage |
 | `LimitAlerts.swift`, `Notifier.swift` | Deciding when to alert, and showing notifications |
 | `ClaudeCLI.swift` | Renewing the login and signing in through Claude Code |

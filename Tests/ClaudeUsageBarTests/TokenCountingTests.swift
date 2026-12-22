@@ -84,6 +84,32 @@ final class LogScannerTests {
         #expect(scanner.scan().map(\.usage.output).sorted() == [5, 9])
     }
 
+    @Test func sessionNamesPreferTheUsersOwnAndTheLatest() throws {
+        try write("app/one.jsonl", line(id: "a"), #"{"type":"ai-title","aiTitle":"First guess","sessionId":"one"}"#,
+                  #"{"type":"ai-title","aiTitle":"Better guess","sessionId":"one"}"#)
+        try write("app/two.jsonl", #"{"type":"custom-title","customTitle":"Mine","sessionId":"two"}"#,
+                  #"{"type":"ai-title","aiTitle":"Guess","sessionId":"two"}"#)
+        try write("app/three.jsonl", #"{"type":"user","message":"the \"aiTitle\" of this","sessionId":"three"}"#)
+        _ = scanner.scan()
+        #expect(scanner.titles == ["one": "Better guess", "two": "Mine"])
+        _ = scanner.scan() // unchanged files come from the cache
+        #expect(scanner.titles == ["one": "Better guess", "two": "Mine"])
+    }
+
+    @Test func readsWhatAffectsSessionsAndCost() throws {
+        try write("app/s1/subagents/agent-1.jsonl", """
+        {"type":"assistant","timestamp":"2026-03-10T12:00:00Z","requestId":"r","sessionId":"s1","message":{"id":"a","model":"m",\
+        "usage":{"output_tokens":1,"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":7,"ephemeral_5m_input_tokens":3},\
+        "speed":"fast","inference_geo":"us"}}}
+        """)
+        try write("app/s2.jsonl", line(id: "b"))
+        let entries = scanner.scan().sorted { $0.key < $1.key }
+        #expect(entries.map(\.session) == ["s1", "s2"], "a subagent belongs to its session")
+        #expect(entries.map(\.usage.cacheWrite1h) == [7, 0])
+        #expect(entries.map(\.fast) == [true, false])
+        #expect(entries.map(\.usOnly) == [true, false])
+    }
+
     @Test func missingLogFolderMeansNoUsage() {
         #expect(scanner.scan().isEmpty)
     }
@@ -181,6 +207,44 @@ struct SummaryTests {
             #expect(list.map(\.name) == ["writer", "a tie", "mostly cache"])
             #expect(list.map(\.tokens) == [50, 5, 5])
         }
+    }
+
+    @Test func sessionsAreRankedAndNamed() {
+        let now = date(3, 20, 15)
+        func entry(_ session: String, _ tokens: Int, _ when: Date) -> Entry {
+            Entry(key: UUID().uuidString, date: when, model: "m", project: "p", usage: Usage(output: tokens), session: session)
+        }
+        let entries = [entry("a", 5, now), entry("a", 6, now), entry("b", 7, now), entry("c", 9, date(3, 19, 10)), entry("old", 99, date(3, 1, 0))]
+        let s = Summary.build(from: entries, titles: ["a": "Same", "b": "Same", "old": "Old"], now: now, calendar: calendar)
+        #expect(s.sessionsWeek.map(\.id) == ["a", "c", "b"])
+        #expect(s.sessionsWeek.map(\.tokens) == [11, 9, 7])
+        #expect(s.sessionsWeek[0].name == "Same" && s.sessionsWeek[2].name == "Same", "two sessions can share a name")
+        #expect(s.sessionsWeek[1].name.hasPrefix("Untitled, "))
+    }
+
+    @Test func costsAddUpAndNameWhatTheyLeaveOut() {
+        let now = date(3, 20, 15)
+        func entry(_ model: String, _ when: Date) -> Entry {
+            Entry(key: UUID().uuidString, date: when, model: model, project: "p", usage: Usage(output: 1_000_000))
+        }
+        let s = Summary.build(from: [entry("claude-opus-5-6", now), entry("claude-haiku-5-5", now), entry("mystery", date(3, 18, 9)),
+                                     entry("claude-opus-5-6", date(3, 2, 9))], now: now, calendar: calendar)
+        #expect(abs(s.today.cost - 20.5) < 1e-9)
+        #expect(s.today.unpriced.isEmpty)
+        #expect(abs(s.week.cost - 20.5) < 1e-9)
+        #expect(s.week.unpriced == ["mystery"])
+        #expect(abs(s.month.cost - 40.5) < 1e-9)
+    }
+
+    @Test func listsEveryDayAndMonthWithUsage() {
+        let s = Summary.build(from: [entry(date(1, 5, 9, year: 2024), 1), entry(date(3, 19, 23, 59), 2), entry(date(3, 20, 0), 4)],
+                              now: date(3, 20, 15), calendar: calendar)
+        #expect(s.allDays.map(\.start) == [date(1, 5, 0, year: 2024), date(3, 19, 0), date(3, 20, 0)])
+        #expect(s.allDays.map(\.usage.total) == [1, 2, 4])
+        #expect(s.allMonths.map(\.start) == [date(1, 1, 0, year: 2024), date(3, 1, 0)])
+        #expect(s.allMonths.map(\.usage.total) == [1, 6])
+        #expect(UsageExport.csv(s.allDays, by: .day, calendar: calendar).contains("\r\n2026-03-19,2,0,0,0,2,\r\n"))
+        #expect(UsageExport.csv(s.allMonths, by: .month, calendar: calendar).contains("\r\n2024-01,1,0,0,0,1,\r\n"))
     }
 
     @Test func topListsAreSortedAndLimited() {

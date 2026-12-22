@@ -27,6 +27,7 @@ struct UsagePanel: View {
         }
         .padding(padding)
         .frame(width: 340)
+        .onAppear { store.panelOpened() }
     }
 
     private var usage: some View {
@@ -82,20 +83,30 @@ struct UsagePanel: View {
 
             if !s.modelsToday.isEmpty {
                 RankList(title: "Models today", key: "models", items: s.modelsToday.map {
-                    Ranked(name: Format.model($0.name), tokens: $0.tokens)
+                    Ranked(id: $0.id, name: Format.model($0.name), tokens: $0.tokens)
                 })
             }
             if !s.projectsWeek.isEmpty {
                 RankList(title: "Projects, last 7 days", key: "projects", items: s.projectsWeek)
+            }
+            if !s.sessionsWeek.isEmpty {
+                RankList(title: "Sessions, last 7 days", key: "sessions", openAtFirst: false, items: s.sessionsWeek)
+            }
+            if s.month.total > 0 {
+                Section("Estimated API cost", key: "cost", openAtFirst: false) { CostView(summary: s) }
             }
         }
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Toggle("Alert me at 75% and 90% of a limit",
-                   isOn: Binding(get: { store.alertsOn }, set: { store.setAlerts($0) }))
-                .toggleStyle(.checkbox)
+            HStack {
+                Toggle("Alert me at \(store.alertSettings.levelsText) of a limit",
+                       isOn: Binding(get: { store.alertsOn }, set: { store.setAlerts($0) }))
+                    .toggleStyle(.checkbox)
+                Spacer()
+                AlertMenu(settings: $store.alertSettings)
+            }
             if store.alertsBlocked {
                 HStack {
                     Text("macOS is blocking this app's notifications.").font(.caption).foregroundStyle(.orange)
@@ -230,12 +241,21 @@ private struct HistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Show", selection: $byMonth) {
-                Text("12 weeks").tag(false)
-                Text("12 months").tag(true)
+            HStack {
+                Picker("Show", selection: $byMonth) {
+                    Text("12 weeks").tag(false)
+                    Text("12 months").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Spacer()
+                Menu("Export") {
+                    Button("By day…") { UsageExport.save(summary, by: .day) }
+                    Button("By month…") { UsageExport.save(summary, by: .month) }
+                }
+                .fixedSize()
+                .disabled(summary.allDays.isEmpty)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             Chart(byMonth ? summary.last12Months : summary.last12Weeks) { p in
                 BarMark(x: .value(byMonth ? "Month" : "Week", p.start, unit: byMonth ? .month : .weekOfYear),
@@ -282,13 +302,73 @@ private struct HistoryView: View {
     }
 }
 
+private struct AlertMenu: View {
+    @Binding var settings: AlertSettings
+
+    var body: some View {
+        Menu {
+            Picker("First alert", selection: $settings.first) {
+                ForEach(AlertSettings.choices, id: \.self) { Text("\($0)%").tag($0) }
+            }
+            Picker("Second alert", selection: $settings.second) {
+                Text("None").tag(Int?.none)
+                ForEach(AlertSettings.choices, id: \.self) { Text("\($0)%").tag(Int?.some($0)) }
+            }
+            Divider()
+            Toggle("Session limit", isOn: $settings.session)
+            Toggle("Weekly limit", isOn: $settings.weekly)
+            Toggle("Extra usage", isOn: $settings.extraUsage)
+            Divider()
+            Toggle("When on course to run out", isOn: $settings.forecast)
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("Alert settings")
+    }
+}
+
+private struct CostView: View {
+    let summary: Summary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                row("Today", summary.today)
+                row("Last 7 days", summary.week)
+                row("This month", summary.month)
+            }
+            Text("What Claude Code's tokens on this Mac would cost through the API, at December 2026 prices. You pay for a plan, so this isn't a bill.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            let unpriced = summary.month.unpriced.union(summary.week.unpriced)
+            if !unpriced.isEmpty {
+                Text("Leaves out \(unpriced.map(Format.model).sorted().joined(separator: ", ")): price not known.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ label: String, _ usage: Usage) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(usage.cost, format: .currency(code: "USD")).monospacedDigit().gridColumnAlignment(.trailing)
+        }
+    }
+}
+
 private struct RankList: View {
     let title: String
     let key: String
+    var openAtFirst = true
     let items: [Ranked]
 
     var body: some View {
-        Section(title, key: key) {
+        Section(title, key: key, openAtFirst: openAtFirst) {
             let top = max(items.first?.tokens ?? 1, 1)
             VStack(spacing: 4) {
                 ForEach(items) { item in

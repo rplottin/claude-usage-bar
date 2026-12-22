@@ -62,13 +62,13 @@ struct PlanUsage: Sendable {
 
 enum PlanUsageClient {
     enum Failure: LocalizedError {
-        case noCredentials, expired, http(Int), badResponse
+        case noCredentials, expired, rateLimited(retryAfter: TimeInterval?), http(Int), badResponse
 
         /// Problems that only a new or renewed Claude Code login fixes.
         var needsLogin: Bool {
             switch self {
             case .noCredentials, .expired, .http(401): return true
-            case .http, .badResponse: return false
+            case .rateLimited, .http, .badResponse: return false
             }
         }
 
@@ -77,6 +77,7 @@ enum PlanUsageClient {
             case .noCredentials: return "Not logged in to Claude Code."
             case .expired: return "Claude Code login expired."
             case .http(401): return "Claude Code login was rejected."
+            case .rateLimited: return "Claude is limiting usage checks."
             case .http(let code): return "Usage endpoint returned HTTP \(code)."
             case .badResponse: return "Unexpected response from the usage endpoint."
             }
@@ -93,6 +94,10 @@ enum PlanUsageClient {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 {
+            let wait = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+            throw Failure.rateLimited(retryAfter: wait.flatMap(TimeInterval.init))
+        }
         guard status == 200 else { throw Failure.http(status) }
         return try decode(data)
     }

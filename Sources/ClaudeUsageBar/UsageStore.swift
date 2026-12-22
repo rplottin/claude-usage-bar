@@ -14,6 +14,7 @@ final class UsageStore: ObservableObject {
         /// How often, and how many times, to look for the new login while signing in (10 minutes).
         var loginPollInterval = Duration.seconds(10)
         var loginPollLimit = 60
+        var now: @MainActor () -> Date = { Date() }
     }
 
     @Published private(set) var summary = Summary()
@@ -26,6 +27,9 @@ final class UsageStore: ObservableObject {
 
     @Published private(set) var limitHistory: LimitHistory
     @Published private(set) var alertsOn: Bool
+    @Published var alertSettings: AlertSettings {
+        didSet { defaults.set(try? JSONEncoder().encode(alertSettings), forKey: "alertSettings") }
+    }
     /// Alerts were asked for, but macOS doesn't let this app show notifications.
     @Published private(set) var alertsBlocked = false
 
@@ -36,6 +40,11 @@ final class UsageStore: ObservableObject {
     private let queue = DispatchQueue(label: "ClaudeUsageBar.scan", qos: .utility)
     private var timers: [Timer] = []
     private var lastRenewal = Date.distantPast
+    private var lastPlanCheck = Date.distantPast
+    private var planCheck: Task<Void, Never>?
+    /// Set while the server limits how often plan usage may be checked. Nothing asks before then.
+    private(set) var retryAt: Date?
+    private var timesLimited = 0
     private(set) var loginWatch: Task<Void, Never>?
 
     /// `autoRefresh` loads everything now and then keeps it up to date.
@@ -49,22 +58,22 @@ final class UsageStore: ObservableObject {
         }
         alertsOn = defaults.bool(forKey: "alertsOn")
         alerts = saved("alertsSent") ?? LimitAlerts()
+        alertSettings = saved("alertSettings") ?? AlertSettings()
         limitHistory = saved("limitHistory") ?? LimitHistory()
         guard autoRefresh else { return }
         refreshAll()
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshTokens() }
         })
-        // The plan endpoint is undocumented; keep polling gentle.
-        timers.append(Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshPlan() }
+        timers.append(Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshPlanIfDue() }
         })
     }
 
     /// Plan limits recent enough to present as live. This depends on the time: views read it
     /// again on every redraw, and the token refresh redraws them every minute.
     var currentPlan: PlanUsage? {
-        guard let plan, plan.isCurrent() else { return nil }
+        guard let plan, plan.isCurrent(at: services.now()) else { return nil }
         return plan
     }
 
@@ -72,7 +81,14 @@ final class UsageStore: ObservableObject {
     @discardableResult
     func refreshAll() -> Task<Void, Never> {
         refreshTokens()
-        return Task { await fetchPlan(mayRenew: true) }
+        return checkPlan(mayRenew: true)
+    }
+
+    /// Brings the figures up to date when the panel opens, unless they only just were.
+    @discardableResult
+    func panelOpened() -> Task<Void, Never> {
+        refreshTokens()
+        return services.now().timeIntervalSince(lastPlanCheck) >= 2 * 60 ? refreshPlan() : Task {}
     }
 
     func refreshTokens() {
@@ -80,7 +96,8 @@ final class UsageStore: ObservableObject {
         isRefreshing = true
         let scanner = scanner
         queue.async {
-            let summary = Summary.build(from: scanner.scan())
+            let entries = scanner.scan()
+            let summary = Summary.build(from: entries, titles: scanner.titles)
             DispatchQueue.main.async {
                 self.summary = summary
                 self.isRefreshing = false
@@ -88,11 +105,30 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// From the timer: renews an expired login at most every 30 minutes, so a login that has
-    /// ended isn't retried every poll.
+    /// The plan endpoint is undocumented, so polling stays gentle: every five minutes, or when the
+    /// server's limit is due to end.
+    @discardableResult
+    func refreshPlanIfDue() -> Task<Void, Never> {
+        services.now() >= retryAt ?? lastPlanCheck.addingTimeInterval(5 * 60) ? refreshPlan() : Task {}
+    }
+
+    /// Without being asked to: renews an expired login at most every 30 minutes, so a login that
+    /// has ended isn't retried every poll.
     @discardableResult
     func refreshPlan() -> Task<Void, Never> {
-        Task { await fetchPlan(mayRenew: Date().timeIntervalSince(lastRenewal) > 30 * 60) }
+        checkPlan(mayRenew: services.now().timeIntervalSince(lastRenewal) > 30 * 60)
+    }
+
+    /// One check at a time, and none while the server is limiting them.
+    private func checkPlan(mayRenew: Bool) -> Task<Void, Never> {
+        if let planCheck { return planCheck }
+        if let retryAt, services.now() < retryAt { return Task {} }
+        let check = Task {
+            await fetchPlan(mayRenew: mayRenew)
+            planCheck = nil
+        }
+        planCheck = check
+        return check
     }
 
     /// Opens Claude Code's own sign-in in Terminal, then picks up the new login once it's saved.
@@ -127,7 +163,7 @@ final class UsageStore: ObservableObject {
                     allowed = try await services.askToNotify()
                     if allowed {
                         try await services.notify(Alert(id: "alerts-on", title: "Limit alerts are on",
-                                                        body: "You'll hear when you pass 75% and 90% of a plan limit."))
+                                                        body: "You'll hear when you pass \(alertSettings.levelsText) of a limit."))
                     }
                 } catch {
                     allowed = false
@@ -143,7 +179,7 @@ final class UsageStore: ObservableObject {
     private func sendAlerts(for plan: PlanUsage) async {
         guard alertsOn else { return }
         let before = alerts
-        let due = alerts.update(with: plan)
+        let due = alerts.update(with: plan, settings: alertSettings, now: services.now())
         do {
             for alert in due { try await services.notify(alert) }
             if !due.isEmpty { alertsBlocked = false }
@@ -155,10 +191,13 @@ final class UsageStore: ObservableObject {
     }
 
     private func fetchPlan(mayRenew: Bool) async {
+        lastPlanCheck = services.now()
         do {
             let plan = try await Task.detached { [services] in try await services.fetchPlan() }.value
             self.plan = plan
             planError = nil
+            retryAt = nil
+            timesLimited = 0
             login = .fine
             loginWatch?.cancel()
             limitHistory.record(plan)
@@ -168,7 +207,7 @@ final class UsageStore: ObservableObject {
             // Asking Claude Code for its login status makes it renew the token itself
             // (about a second, no model request). Then try once more.
             login = .renewing
-            lastRenewal = Date()
+            lastRenewal = services.now()
             do {
                 try await services.renewLogin()
                 await fetchPlan(mayRenew: false)
@@ -176,6 +215,16 @@ final class UsageStore: ObservableObject {
                 planError = error.localizedDescription
                 login = .needed
             }
+        } catch PlanUsageClient.Failure.rateLimited(let retryAfter) {
+            // Wait 5, 10, 20, then 40 minutes, or as long as the server asks (up to a day).
+            let wait = 5 * 60 * pow(2, Double(min(timesLimited, 3)))
+            timesLimited += 1
+            let retry = services.now().addingTimeInterval(max(wait, min(retryAfter ?? 0, 24 * 3600)))
+            retryAt = retry
+            planError = "Claude is limiting usage checks. Trying again at \(retry.formatted(date: .omitted, time: .shortened))."
+            // The login was accepted, so stop waiting for a new one.
+            login = .fine
+            loginWatch?.cancel()
         } catch {
             // Keep the last good numbers: the panel shows them as last known.
             planError = error.localizedDescription

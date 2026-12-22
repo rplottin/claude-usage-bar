@@ -97,6 +97,90 @@ struct LimitAlertsTests {
         #expect(sent.map(\.body) == ["\(extra.summary()) spent this month."])
     }
 
+    // MARK: Choices
+
+    private func alerts(_ percent: Double, _ settings: AlertSettings, id: String = "session") -> [String] {
+        var alerts = LimitAlerts()
+        return alerts.update(with: plan(percent, resets: reset, id: id), settings: settings, now: start).map(\.title)
+    }
+
+    @Test func usesTheChosenLevels() {
+        #expect(alerts(55, AlertSettings(first: 50, second: 80)) == ["Session: 55% used"])
+        #expect(alerts(78, AlertSettings(first: 80, second: nil)) == [])
+        #expect(alerts(95, AlertSettings(first: 80, second: nil)) == ["Session: 95% used"])
+        #expect(AlertSettings(first: 90, second: 60).levels == [60, 90], "in either order")
+        #expect(AlertSettings(first: 80, second: 80).levelsText == "80%")
+        #expect(AlertSettings().levelsText == "75% and 90%")
+    }
+
+    @Test func limitsCanBeLeftOut() {
+        #expect(alerts(95, AlertSettings(session: false)) == [])
+        #expect(alerts(95, AlertSettings(session: false), id: "weekly_all").count == 1)
+        #expect(alerts(95, AlertSettings(weekly: false), id: "weekly_all") == [])
+        var spend = LimitAlerts()
+        let over = PlanUsage(limits: [], weeklyByApp: [], fetched: start, extraUsage: .init(spent: 2, monthlyCap: 1, currency: "GBP"))
+        #expect(spend.update(with: over, settings: AlertSettings(extraUsage: false), now: start).isEmpty)
+        #expect(spend.update(with: over, now: start).count == 1)
+    }
+
+    @Test func resetIsAnnouncedAfterTheHighestChosenLevel() {
+        for (percent, expected) in [(65.0, 0), (72, 1)] {
+            var alerts = LimitAlerts()
+            let settings = AlertSettings(first: 60, second: 70)
+            _ = alerts.update(with: plan(percent, resets: reset), settings: settings, now: start)
+            #expect(alerts.update(with: plan(0, resets: nil), settings: settings, now: reset).count == expected)
+        }
+    }
+
+    // MARK: Forecasts
+
+    /// A session read `hours` after it started.
+    private func forecast(_ percent: Double, after hours: Double, _ alerts: inout LimitAlerts, _ settings: AlertSettings = AlertSettings()) -> [String] {
+        let now = start.addingTimeInterval(hours * 3600)
+        let limit = PlanUsage.Limit(id: "session", title: "Session", percent: percent, resetsAt: reset)
+        return alerts.update(with: PlanUsage(limits: [limit], weeklyByApp: [], fetched: now), settings: settings, now: now).map(\.title)
+    }
+
+    @Test func warnsOnceWhenOnCourseToRunOut() {
+        var alerts = LimitAlerts()
+        #expect(forecast(30, after: 1, &alerts) == [], "too little used to be worth it")
+        #expect(forecast(55, after: 2, &alerts) == ["Session: on course to run out"])
+        #expect(forecast(60, after: 2.1, &alerts) == [])
+        #expect(forecast(76, after: 2.5, &alerts) == ["Session: 76% used"], "separate from the level alerts")
+    }
+
+    @Test func warnsAgainInTheNextWindow() {
+        var alerts = LimitAlerts()
+        _ = forecast(55, after: 2, &alerts)
+        let next = reset.addingTimeInterval(5 * 3600), now = reset.addingTimeInterval(2 * 3600)
+        let limit = PlanUsage.Limit(id: "session", title: "Session", percent: 55, resetsAt: next)
+        #expect(alerts.update(with: PlanUsage(limits: [limit], weeklyByApp: [], fetched: now), now: now).count == 1)
+    }
+
+    @Test func forecastStaysQuietWhenItWouldNotHelp() {
+        var alerts = LimitAlerts()
+        #expect(forecast(55, after: 3, &alerts) == [], "on course to last")
+        #expect(forecast(71, after: 3.5, &alerts) == [], "full only minutes before the reset")
+        #expect(forecast(92, after: 3, &alerts) == ["Session: 92% used"], "already past the highest level")
+        #expect(forecast(55, after: 2, &alerts, AlertSettings(forecast: false)) == [])
+        #expect(forecast(55, after: 2, &alerts, AlertSettings(session: false)) == [])
+    }
+
+    @Test func forecastSaysWhen() {
+        var alerts = LimitAlerts()
+        let now = start.addingTimeInterval(2 * 3600), full = now.addingTimeInterval(2 * 3600)
+        let limit = PlanUsage.Limit(id: "session", title: "Session", percent: 50, resetsAt: reset)
+        let sent = alerts.update(with: PlanUsage(limits: [limit], weeklyByApp: [], fetched: now), now: now)
+        #expect(sent.map(\.body) == ["At this pace it's full around \(full.formatted(date: .omitted, time: .shortened)). It resets in 3h 0m."])
+    }
+
+    /// Exactly what the version before forecasts saved. If it couldn't be read, everything would be sent again.
+    @Test func remembersWhatAnEarlierVersionSent() throws {
+        var alerts = try JSONDecoder().decode(LimitAlerts.self, from: Data(#"{"sent":{"extra_usage":{"threshold":90,"title":"Extra usage"}}}"#.utf8))
+        let over = PlanUsage(limits: [], weeklyByApp: [], fetched: start, extraUsage: .init(spent: 1.12, monthlyCap: 1, currency: "GBP"))
+        #expect(alerts.update(with: over, now: start).isEmpty)
+    }
+
     @Test func limitsAlertSeparately() {
         var alerts = LimitAlerts()
         #expect(alerts.update(with: plan(80, resets: reset, id: "session"), now: start).count == 1)
@@ -163,6 +247,20 @@ final class AlertSettingTests {
         center.percent = 91
         await store.refreshAll().value
         #expect(center.shown.last == "Session: 91% used")
+    }
+
+    @Test func choicesAreUsedAndRemembered() async {
+        var store = makeStore()
+        #expect(store.alertSettings == AlertSettings())
+        store.alertSettings = AlertSettings(first: 85, second: nil, weekly: false)
+        store = makeStore()
+        #expect(store.alertSettings == AlertSettings(first: 85, second: nil, weekly: false))
+        await store.setAlerts(true).value
+        await store.refreshAll().value
+        #expect(center.shown == ["Limit alerts are on"], "80% is below the chosen level")
+        center.percent = 86
+        await store.refreshAll().value
+        #expect(center.shown.last == "Session: 86% used")
     }
 
     @Test func staysOffWhenPermissionIsRefused() async {

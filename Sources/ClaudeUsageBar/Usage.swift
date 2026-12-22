@@ -5,6 +5,11 @@ struct Usage {
     var output = 0
     var cacheWrite = 0
     var cacheRead = 0
+    /// The part of `cacheWrite` kept for an hour, which costs more.
+    var cacheWrite1h = 0
+    /// Estimated API cost in US dollars, leaving out the models in `unpriced`.
+    var cost = 0.0
+    var unpriced: Set<String> = []
 
     var total: Int { input + output + cacheWrite + cacheRead }
 
@@ -13,6 +18,9 @@ struct Usage {
         lhs.output += rhs.output
         lhs.cacheWrite += rhs.cacheWrite
         lhs.cacheRead += rhs.cacheRead
+        lhs.cacheWrite1h += rhs.cacheWrite1h
+        lhs.cost += rhs.cost
+        lhs.unpriced.formUnion(rhs.unpriced)
     }
 
     /// Field-wise max, used when the same API message is logged more than once.
@@ -20,7 +28,8 @@ struct Usage {
         Usage(input: max(input, other.input),
               output: max(output, other.output),
               cacheWrite: max(cacheWrite, other.cacheWrite),
-              cacheRead: max(cacheRead, other.cacheRead))
+              cacheRead: max(cacheRead, other.cacheRead),
+              cacheWrite1h: max(cacheWrite1h, other.cacheWrite1h))
     }
 }
 
@@ -31,6 +40,10 @@ struct Entry {
     let model: String
     let project: String
     var usage: Usage
+    /// Subagents share the session that started them.
+    var session = ""
+    var fast = false
+    var usOnly = false
 }
 
 /// Usage in the day, week or month that starts at `start`.
@@ -41,9 +54,10 @@ struct Period: Identifiable {
 }
 
 struct Ranked: Identifiable {
+    /// Differs from the name for sessions, which can share a title.
+    let id: String
     let name: String
     let tokens: Int
-    var id: String { name }
 }
 
 struct Summary {
@@ -54,12 +68,16 @@ struct Summary {
     /// Calendar weeks and months, oldest first, ending with the current one.
     var last12Weeks: [Period] = []
     var last12Months: [Period] = []
+    /// Every day and month with usage in the logs, oldest first.
+    var allDays: [Period] = []
+    var allMonths: [Period] = []
     /// Ranked by output tokens, like every headline figure: cache reads would drown out the rest.
     var modelsToday: [Ranked] = []
     var projectsWeek: [Ranked] = []
+    var sessionsWeek: [Ranked] = []
     var updated: Date?
 
-    static func build(from entries: [Entry], now: Date = Date(), calendar cal: Calendar = .current) -> Summary {
+    static func build(from entries: [Entry], titles: [String: String] = [:], now: Date = Date(), calendar cal: Calendar = .current) -> Summary {
         let startToday = cal.startOfDay(for: now)
         let start7 = cal.date(byAdding: .day, value: -6, to: startToday)!
         let startMonth = cal.date(from: cal.dateComponents([.year, .month], from: now))!
@@ -68,8 +86,16 @@ struct Summary {
         var days: [Date: Usage] = [:]
         var models: [String: Int] = [:]
         var projects: [String: Int] = [:]
+        var sessions: [String: Int] = [:]
+        var sessionStart: [String: Date] = [:]
 
-        for e in entries {
+        for var e in entries {
+            if let cost = Pricing.cost(of: e.usage, model: e.model, fast: e.fast, usOnly: e.usOnly) {
+                e.usage.cost = cost
+            } else if e.usage.total > 0 {
+                e.usage.unpriced = [e.model]
+            }
+            sessionStart[e.session] = min(e.date, sessionStart[e.session] ?? e.date)
             days[cal.startOfDay(for: e.date), default: Usage()] += e.usage
             if e.date >= startToday {
                 s.today += e.usage
@@ -78,6 +104,7 @@ struct Summary {
             if e.date >= start7 {
                 s.week += e.usage
                 projects[e.project, default: 0] += e.usage.output
+                sessions[e.session, default: 0] += e.usage.output
             }
             if e.date >= startMonth {
                 s.month += e.usage
@@ -92,16 +119,19 @@ struct Summary {
         s.last12Months = periods(12, of: .month, days: days, now: now, calendar: cal)
         s.modelsToday = ranked(models, limit: 4)
         s.projectsWeek = ranked(projects, limit: 5)
+        s.sessionsWeek = ranked(sessions, limit: 5).map { r in
+            let started = sessionStart[r.id]!.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+            return Ranked(id: r.id, name: titles[r.id] ?? "Untitled, \(started)", tokens: r.tokens)
+        }
+        s.allDays = days.map { Period(start: $0.key, usage: $0.value) }.sorted { $0.start < $1.start }
+        s.allMonths = totals(days, of: .month, calendar: cal).map { Period(start: $0.key, usage: $0.value) }.sorted { $0.start < $1.start }
         s.updated = now
         return s
     }
 
     private static func periods(_ count: Int, of unit: Calendar.Component, days: [Date: Usage],
                                 now: Date, calendar cal: Calendar) -> [Period] {
-        var totals: [Date: Usage] = [:]
-        for (day, usage) in days {
-            totals[cal.dateInterval(of: unit, for: day)!.start, default: Usage()] += usage
-        }
+        let totals = totals(days, of: unit, calendar: cal)
         let current = cal.dateInterval(of: unit, for: now)!.start
         return (1 - count...0).map { offset in
             // Step back from the current period, then snap to the start of the one landed in.
@@ -110,11 +140,19 @@ struct Summary {
         }
     }
 
+    private static func totals(_ days: [Date: Usage], of unit: Calendar.Component, calendar cal: Calendar) -> [Date: Usage] {
+        var totals: [Date: Usage] = [:]
+        for (day, usage) in days {
+            totals[cal.dateInterval(of: unit, for: day)!.start, default: Usage()] += usage
+        }
+        return totals
+    }
+
     private static func ranked(_ dict: [String: Int], limit: Int) -> [Ranked] {
         dict.filter { $0.value > 0 }
             .sorted { ($1.value, $0.key) < ($0.value, $1.key) } // ties by name, so rows don't swap places
             .prefix(limit)
-            .map { Ranked(name: $0.key, tokens: $0.value) }
+            .map { Ranked(id: $0.key, name: $0.key, tokens: $0.value) }
     }
 }
 
@@ -145,11 +183,16 @@ enum Format {
         switch forecast {
         case .endsAt(let percent):
             return "about \(percent)% at this pace"
-        case .full(let date) where date.timeIntervalSince(now) < 12 * 3600:
-            return "full around \(date.formatted(date: .omitted, time: .shortened)) at this pace"
         case .full(let date):
-            return "full on \(date.formatted(.dateTime.weekday(.wide))) at this pace"
+            return "full \(fullTime(date, now: now)) at this pace"
         }
+    }
+
+    /// "around 14:30" within 12 hours, "on Friday" after that: the estimate is no finer than a day.
+    static func fullTime(_ date: Date, now: Date = Date()) -> String {
+        date.timeIntervalSince(now) < 12 * 3600
+            ? "around \(date.formatted(date: .omitted, time: .shortened))"
+            : "on \(date.formatted(.dateTime.weekday(.wide)))"
     }
 
     static func model(_ name: String) -> String {
