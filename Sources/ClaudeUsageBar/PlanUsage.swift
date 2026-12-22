@@ -8,6 +8,10 @@ struct PlanUsage: Sendable {
         let title: String
         let percent: Double
         let resetsAt: Date?
+
+        func hasReset(at now: Date = Date()) -> Bool {
+            resetsAt.map { $0 <= now } ?? false
+        }
     }
 
     struct Share: Identifiable, Sendable {
@@ -20,10 +24,19 @@ struct PlanUsage: Sendable {
     var weeklyByApp: [Share]
     var fetched: Date
 
-    /// e.g. "4% · 34%" (session · weekly)
-    var menuTitle: String? {
-        guard !limits.isEmpty else { return nil }
-        return limits.prefix(2).map { "\(Int($0.percent.rounded()))%" }.joined(separator: " · ")
+    /// Readings older than this (three missed polls) are not presented as current.
+    static let staleAfter: TimeInterval = 15 * 60
+
+    func isCurrent(at now: Date = Date()) -> Bool {
+        now.timeIntervalSince(fetched) < Self.staleAfter
+    }
+
+    /// The limit closest to running out, e.g. "34%", leaving out limits that have reset since
+    /// the reading. A single number keeps the menu bar item narrow: on a MacBook with a notch,
+    /// macOS hides items that don't fit beside it.
+    func menuTitle(at now: Date = Date()) -> String? {
+        guard let highest = limits.filter({ !$0.hasReset(at: now) }).map(\.percent).max() else { return nil }
+        return "\(Int(highest.rounded()))%"
     }
 }
 
@@ -31,11 +44,19 @@ enum PlanUsageClient {
     enum Failure: LocalizedError {
         case noCredentials, expired, http(Int), badResponse
 
+        /// Problems that only a new or renewed Claude Code login fixes.
+        var needsLogin: Bool {
+            switch self {
+            case .noCredentials, .expired, .http(401): return true
+            case .http, .badResponse: return false
+            }
+        }
+
         var errorDescription: String? {
             switch self {
-            case .noCredentials: return "Couldn't find a Claude Code login in the Keychain."
-            case .expired: return "Claude Code login expired. Open Claude Code to refresh it."
-            case .http(401): return "Login rejected (401). Open Claude Code to refresh it."
+            case .noCredentials: return "Not logged in to Claude Code."
+            case .expired: return "Claude Code login expired."
+            case .http(401): return "Claude Code login was rejected."
             case .http(let code): return "Usage endpoint returned HTTP \(code)."
             case .badResponse: return "Unexpected response from the usage endpoint."
             }
@@ -62,7 +83,8 @@ enum PlanUsageClient {
 
     /// Reads only `claudeAiOauth.accessToken` from Claude Code's Keychain item, via /usr/bin/security
     /// (which Claude Code's item already trusts, so there is no Keychain prompt). Never refreshes
-    /// the token: doing so would rotate it and could log Claude Code out.
+    /// the token: doing so would rotate it and could log Claude Code out. Claude Code renews it
+    /// instead (see `ClaudeCLI`).
     private static func readAccessToken() throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")

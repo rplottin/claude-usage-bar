@@ -15,7 +15,7 @@ struct UsagePanel: View {
                 if store.isRefreshing { ProgressView().controlSize(.small) }
             }
 
-            PlanSection(plan: store.plan, error: store.planError)
+            PlanSection()
 
             Divider()
 
@@ -156,30 +156,47 @@ private struct RankList: View {
     }
 }
 
-private struct PlanSection: View {
-    let plan: PlanUsage?
-    let error: String?
+private struct LimitRow: View {
+    let limit: PlanUsage.Limit
+    let isCurrent: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Plan limits, all Claude apps").font(.subheadline.weight(.semibold))
+        let hasReset = limit.hasReset()
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(limit.title)
+                Spacer()
+                Text(hasReset ? "has reset" : "\(Int(limit.percent.rounded()))%")
+                    .monospacedDigit()
+                    .fontWeight(.semibold)
+            }
+            .font(.callout)
+            ProgressView(value: hasReset ? 0 : min(limit.percent, 100), total: 100)
+                .tint(isCurrent ? PlanSection.color(for: limit.percent) : Color.secondary)
+            if let reset = limit.resetsAt, !hasReset {
+                Text("Resets \(PlanSection.describe(reset))").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .foregroundStyle(isCurrent ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
+    }
+}
 
-            if let plan {
-                ForEach(plan.limits) { limit in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(limit.title)
-                            Spacer()
-                            Text("\(Int(limit.percent.rounded()))%").monospacedDigit().fontWeight(.semibold)
-                        }
-                        .font(.callout)
-                        ProgressView(value: min(limit.percent, 100), total: 100)
-                            .tint(Self.color(for: limit.percent))
-                        if let reset = limit.resetsAt {
-                            Text("Resets \(Self.describe(reset))").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+private struct PlanSection: View {
+    @EnvironmentObject private var store: UsageStore
+
+    var body: some View {
+        let isCurrent = store.currentPlan != nil
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Plan limits, all Claude apps").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let plan = store.plan, !isCurrent {
+                    Text("as of \(Self.time(plan.fetched))").font(.caption).foregroundStyle(.secondary)
                 }
+            }
+
+            if let plan = store.plan {
+                ForEach(plan.limits) { LimitRow(limit: $0, isCurrent: isCurrent) }
 
                 let shares = plan.weeklyByApp.filter { $0.percentOfLimit > 0 }
                 if !shares.isEmpty {
@@ -194,17 +211,42 @@ private struct PlanSection: View {
                             .font(.callout)
                         }
                     }
+                    .foregroundStyle(isCurrent ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
                 }
-            } else if error == nil {
+            } else if store.planError == nil, store.login == .fine {
                 Text("Loading…").font(.callout).foregroundStyle(.secondary)
             }
 
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+            switch store.login {
+            case .renewing:
+                Self.progress("Renewing your Claude Code login…")
+            case .signingIn:
+                Self.progress("Finish signing in from the Terminal window. This panel updates by itself.")
+            case .fine, .needed:
+                if let error = store.planError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if store.login == .needed {
+                    Button("Log in to Claude Code…") { store.logIn() }
+                }
             }
         }
+    }
+
+    private static func progress(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// "09:42" today, "Mon 17:30" otherwise.
+    static func time(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
     static func color(for percent: Double) -> Color {
