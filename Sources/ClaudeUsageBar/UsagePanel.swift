@@ -66,6 +66,17 @@ struct UsagePanel: View {
 
             Divider()
 
+            Toggle("Alert me at 75% and 90% of a limit",
+                   isOn: Binding(get: { store.alertsOn }, set: { store.setAlerts($0) }))
+                .toggleStyle(.checkbox)
+            if store.alertsBlocked {
+                HStack {
+                    Text("macOS is blocking this app's notifications.").font(.caption).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Open Settings…") { Self.openNotificationSettings() }.controlSize(.small)
+                }
+            }
+
             HStack {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .toggleStyle(.checkbox)
@@ -90,6 +101,11 @@ struct UsagePanel: View {
             Text(label).foregroundStyle(.secondary)
             Text(Format.tokens(value)).monospacedDigit().gridColumnAlignment(.trailing)
         }
+    }
+
+    private static func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")!)
     }
 
     private func setLaunchAtLogin(_ on: Bool) {
@@ -174,7 +190,7 @@ private struct LimitRow: View {
             ProgressView(value: hasReset ? 0 : min(limit.percent, 100), total: 100)
                 .tint(isCurrent ? PlanSection.color(for: limit.percent) : Color.secondary)
             if let reset = limit.resetsAt, !hasReset {
-                Text("Resets \(PlanSection.describe(reset))").font(.caption).foregroundStyle(.secondary)
+                Text("Resets \(Format.reset(reset))").font(.caption).foregroundStyle(.secondary)
             }
         }
         .foregroundStyle(isCurrent ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
@@ -257,15 +273,5 @@ private struct PlanSection: View {
         case 75...: return .orange
         default: return .accentColor
         }
-    }
-
-    static func describe(_ date: Date) -> String {
-        let seconds = date.timeIntervalSinceNow
-        if seconds <= 0 { return "now" }
-        if seconds < 24 * 3600 {
-            let h = Int(seconds) / 3600, m = (Int(seconds) % 3600) / 60
-            return h > 0 ? "in \(h)h \(m)m" : "in \(m)m"
-        }
-        return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 }

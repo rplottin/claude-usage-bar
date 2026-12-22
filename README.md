@@ -15,6 +15,10 @@ underneath. If there is no plan reading from the last 15 minutes, only the token
 - Claude Code tokens on this Mac: today, last 7 days and this month.
 - Today's tokens by type, a 7-day chart, and the top models and projects.
 
+**As notifications**, if you tick **Alert me at 75% and 90% of a limit** in the panel: one alert each
+time a plan limit passes 75% and 90%, and one when a limit that passed 90% resets. macOS asks for
+permission the first time.
+
 Token totals include cache reads, which usually make up most of the count. They are not a measure
 of cost.
 
@@ -67,9 +71,9 @@ it only to `api.anthropic.com`, and never changes it.
 ./test.sh
 ```
 
-They cover token counting, plan limits, stale readings and login handling, using made-up logs and
-stand-ins for the server and the `claude` command. They never touch your real logs or login. The
-panel's layout and the real browser sign-in are not covered.
+They cover token counting, plan limits, stale readings, alerts and login handling, using made-up logs
+and stand-ins for the server, the `claude` command and notifications. They never touch your real logs
+or login. The panel's layout and the real browser sign-in are not covered.
 
 ## Code
 
@@ -82,4 +86,5 @@ The app is in `Sources/ClaudeUsageBar`, and its tests are in `Tests`:
 | `UsageStore.swift` | State, refresh timers and login handling |
 | `LogScanner.swift`, `Usage.swift` | Reading session logs and adding up tokens |
 | `PlanUsage.swift` | Plan limits |
+| `LimitAlerts.swift`, `Notifier.swift` | Deciding when to alert, and showing notifications |
 | `ClaudeCLI.swift` | Renewing the login and signing in through Claude Code |

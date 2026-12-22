@@ -107,6 +107,17 @@ enum Format {
         }
     }
 
+    /// "in 2h 5m" within a day, "Tue 09:00" after that.
+    static func reset(_ date: Date, now: Date = Date()) -> String {
+        let seconds = date.timeIntervalSince(now)
+        if seconds <= 0 { return "now" }
+        if seconds < 24 * 3600 {
+            let h = Int(seconds) / 3600, m = (Int(seconds) % 3600) / 60
+            return h > 0 ? "in \(h)h \(m)m" : "in \(m)m"
+        }
+        return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
     static func model(_ name: String) -> String {
         name.hasPrefix("claude-") ? String(name.dropFirst("claude-".count)) : name
     }

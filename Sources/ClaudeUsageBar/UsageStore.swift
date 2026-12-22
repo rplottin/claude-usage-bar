@@ -9,6 +9,8 @@ final class UsageStore: ObservableObject {
         var fetchPlan: @Sendable () async throws -> PlanUsage = { try await PlanUsageClient.fetch() }
         var renewLogin: @Sendable () async throws -> Void = { try await ClaudeCLI.renewLogin() }
         var openLogin: @MainActor () throws -> Void = { try ClaudeCLI.openLogin() }
+        var askToNotify: @Sendable () async throws -> Bool = { try await Notifier.shared.requestPermission() }
+        var notify: @Sendable (Alert) async throws -> Void = { try await Notifier.shared.send($0) }
         /// How often, and how many times, to look for the new login while signing in (10 minutes).
         var loginPollInterval = Duration.seconds(10)
         var loginPollLimit = 60
@@ -22,7 +24,13 @@ final class UsageStore: ObservableObject {
     @Published private(set) var planError: String?
     @Published private(set) var login = Login.fine
 
+    @Published private(set) var alertsOn: Bool
+    /// Alerts were asked for, but macOS doesn't let this app show notifications.
+    @Published private(set) var alertsBlocked = false
+
     private let services: Services
+    private let defaults: UserDefaults
+    private var alerts: LimitAlerts
     private let scanner: LogScanner
     private let queue = DispatchQueue(label: "ClaudeUsageBar.scan", qos: .utility)
     private var timers: [Timer] = []
@@ -30,9 +38,13 @@ final class UsageStore: ObservableObject {
     private(set) var loginWatch: Task<Void, Never>?
 
     /// `autoRefresh` loads everything now and then keeps it up to date.
-    init(services: Services = Services(), scanner: LogScanner = LogScanner(), autoRefresh: Bool = true) {
+    init(services: Services = Services(), scanner: LogScanner = LogScanner(),
+         defaults: UserDefaults = .standard, autoRefresh: Bool = true) {
         self.services = services
         self.scanner = scanner
+        self.defaults = defaults
+        alertsOn = defaults.bool(forKey: "alertsOn")
+        alerts = defaults.data(forKey: "alertsSent").flatMap { try? JSONDecoder().decode(LimitAlerts.self, from: $0) } ?? LimitAlerts()
         guard autoRefresh else { return }
         refreshAll()
         timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -100,12 +112,51 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    /// Turning alerts on asks macOS for permission, then confirms with a first notification.
+    @discardableResult
+    func setAlerts(_ on: Bool) -> Task<Void, Never> {
+        Task {
+            var allowed = false
+            if on {
+                do {
+                    allowed = try await services.askToNotify()
+                    if allowed {
+                        try await services.notify(Alert(id: "alerts-on", title: "Limit alerts are on",
+                                                        body: "You'll hear when you pass 75% and 90% of a plan limit."))
+                    }
+                } catch {
+                    allowed = false
+                }
+            }
+            alertsOn = allowed
+            alertsBlocked = on && !allowed
+            defaults.set(allowed, forKey: "alertsOn")
+            if allowed, let currentPlan { await sendAlerts(for: currentPlan) }
+        }
+    }
+
+    private func sendAlerts(for plan: PlanUsage) async {
+        guard alertsOn else { return }
+        let before = alerts
+        let due = alerts.update(with: plan)
+        do {
+            for alert in due { try await services.notify(alert) }
+            if !due.isEmpty { alertsBlocked = false }
+        } catch {
+            alerts = before // not shown, so try again on the next reading
+            alertsBlocked = true
+        }
+        defaults.set(try? JSONEncoder().encode(alerts), forKey: "alertsSent")
+    }
+
     private func fetchPlan(mayRenew: Bool) async {
         do {
-            plan = try await Task.detached { [services] in try await services.fetchPlan() }.value
+            let plan = try await Task.detached { [services] in try await services.fetchPlan() }.value
+            self.plan = plan
             planError = nil
             login = .fine
             loginWatch?.cancel()
+            await sendAlerts(for: plan)
         } catch PlanUsageClient.Failure.expired where mayRenew && login != .signingIn {
             // Asking Claude Code for its login status makes it renew the token itself
             // (about a second, no model request). Then try once more.
