@@ -75,6 +75,28 @@ struct LimitAlertsTests {
         #expect(alerts.update(with: plan(95, resets: start), now: start).isEmpty)
     }
 
+    @Test func extraUsageAlertsAgainstItsCapAndAgainNextMonth() {
+        var alerts = LimitAlerts()
+        func titles(_ spent: Decimal, cap: Decimal? = 10) -> [String] {
+            let extra = PlanUsage.ExtraUsage(spent: spent, monthlyCap: cap, currency: "GBP")
+            return alerts.update(with: PlanUsage(limits: [], weeklyByApp: [], fetched: start, extraUsage: extra), now: start).map(\.title)
+        }
+        #expect(titles(50, cap: nil) == [])
+        #expect(titles(5) == [])
+        #expect(titles(8) == ["Extra usage: 80% used"])
+        #expect(titles(11.2) == ["Extra usage: 112% used"])
+        #expect(titles(12) == [])
+        #expect(titles(0) == [])
+        #expect(titles(7.5) == ["Extra usage: 75% used"])
+    }
+
+    @Test func extraUsageAlertGivesTheAmounts() {
+        var alerts = LimitAlerts()
+        let extra = PlanUsage.ExtraUsage(spent: 9, monthlyCap: 10, currency: "GBP")
+        let sent = alerts.update(with: PlanUsage(limits: [], weeklyByApp: [], fetched: start, extraUsage: extra), now: start)
+        #expect(sent.map(\.body) == ["\(extra.summary()) spent this month."])
+    }
+
     @Test func limitsAlertSeparately() {
         var alerts = LimitAlerts()
         #expect(alerts.update(with: plan(80, resets: reset, id: "session"), now: start).count == 1)

@@ -6,9 +6,29 @@ struct UsagePanel: View {
     @EnvironmentObject private var store: UsageStore
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    private let maxHeight: CGFloat?
+
+    /// `maxHeight` defaults to what fits on the smallest connected screen.
+    init(maxHeight: CGFloat? = nil) { self.maxHeight = maxHeight }
+
     var body: some View {
-        let s = store.summary
         VStack(alignment: .leading, spacing: 14) {
+            // Scrolls only when it doesn't fit, so the buttons below never end up off-screen.
+            ViewThatFits(in: .vertical) {
+                usage
+                ScrollView { usage }
+            }
+            Divider()
+            controls
+        }
+        .padding(14)
+        .frame(width: 340)
+        .frame(maxHeight: maxHeight ?? NSScreen.screens.map { $0.visibleFrame.height - 20 }.min())
+    }
+
+    private var usage: some View {
+        let s = store.summary
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Claude usage").font(.headline)
                 Spacer()
@@ -63,9 +83,11 @@ struct UsagePanel: View {
             if !s.projectsWeek.isEmpty {
                 RankList(title: "Projects, last 7 days", items: s.projectsWeek)
             }
+        }
+    }
 
-            Divider()
-
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 14) {
             Toggle("Alert me at 75% and 90% of a limit",
                    isOn: Binding(get: { store.alertsOn }, set: { store.setAlerts($0) }))
                 .toggleStyle(.checkbox)
@@ -86,14 +108,12 @@ struct UsagePanel: View {
                 Button("Quit") { NSApp.terminate(nil) }
             }
 
-            if let updated = s.updated {
+            if let updated = store.summary.updated {
                 Text("Updated \(updated.formatted(date: .omitted, time: .shortened)) ")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .frame(width: 340)
     }
 
     private func row(_ label: String, _ value: Int) -> some View {
@@ -197,6 +217,27 @@ private struct LimitRow: View {
     }
 }
 
+private struct ExtraUsageRow: View {
+    let extra: PlanUsage.ExtraUsage
+    let isCurrent: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("Extra usage this month")
+                Spacer()
+                Text(extra.summary()).monospacedDigit().fontWeight(.semibold)
+            }
+            .font(.callout)
+            if let percent = extra.percent {
+                ProgressView(value: min(percent, 100), total: 100)
+                    .tint(isCurrent ? PlanSection.color(for: percent) : Color.secondary)
+            }
+        }
+        .foregroundStyle(isCurrent ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
+    }
+}
+
 private struct PlanSection: View {
     @EnvironmentObject private var store: UsageStore
 
@@ -213,6 +254,7 @@ private struct PlanSection: View {
 
             if let plan = store.plan {
                 ForEach(plan.limits) { LimitRow(limit: $0, isCurrent: isCurrent) }
+                if let extra = plan.extraUsage { ExtraUsageRow(extra: extra, isCurrent: isCurrent) }
 
                 let shares = plan.weeklyByApp.filter { $0.percentOfLimit > 0 }
                 if !shares.isEmpty {

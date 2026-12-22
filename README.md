@@ -11,13 +11,14 @@ underneath. If there is no plan reading from the last 15 minutes, only the token
 **In the panel** (click the menu bar item):
 
 - Session (5-hour) and weekly plan limits, with reset times. These cover all Claude apps.
+- Extra-usage spend this month against its cap, if your account has extra usage turned on.
 - This week's usage by app, as a share of the weekly limit.
 - Claude Code tokens on this Mac: today, last 7 days and this month.
 - Today's tokens by type, a 7-day chart, and the top models and projects.
 
 **As notifications**, if you tick **Alert me at 75% and 90% of a limit** in the panel: one alert each
-time a plan limit passes 75% and 90%, and one when a limit that passed 90% resets. macOS asks for
-permission the first time.
+time a plan limit or your extra-usage cap passes 75% and 90%, and one when a plan limit that passed
+90% resets. macOS asks for permission the first time.
 
 Token totals include cache reads, which usually make up most of the count. They are not a measure
 of cost.

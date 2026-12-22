@@ -20,9 +20,29 @@ struct PlanUsage: Sendable {
         let percentOfLimit: Double
     }
 
+    /// Paid usage beyond the plan's limits, for accounts that have it turned on.
+    struct ExtraUsage: Equatable, Sendable {
+        let spent: Decimal
+        let monthlyCap: Decimal?
+        let currency: String
+
+        var percent: Double? {
+            guard let monthlyCap, monthlyCap > 0 else { return nil }
+            return NSDecimalNumber(decimal: spent / monthlyCap * 100).doubleValue
+        }
+
+        /// "£1.12 of £5.00", or just "£1.12" without a cap.
+        func summary(locale: Locale = .current) -> String {
+            let style = Decimal.FormatStyle.Currency(code: currency, locale: locale)
+            return spent.formatted(style) + (monthlyCap.map { " of \($0.formatted(style))" } ?? "")
+        }
+    }
+
     var limits: [Limit]
     var weeklyByApp: [Share]
     var fetched: Date
+    /// Left out of the menu bar title, which is about the plan's own limits.
+    var extraUsage: ExtraUsage?
 
     /// Readings older than this (three missed polls) are not presented as current.
     static let staleAfter: TimeInterval = 15 * 60
@@ -138,6 +158,27 @@ private struct RawResponse: Decodable {
         let rows: [Row]
     }
 
+    struct Extra: Decodable {
+        let isEnabled: Bool
+        /// Amounts are in the currency's smallest unit, e.g. pence.
+        let usedCredits: Decimal
+        let monthlyLimit: Decimal?
+        let decimalPlaces: Int
+        let currency: String
+
+        func toExtraUsage() -> PlanUsage.ExtraUsage? {
+            guard isEnabled else { return nil }
+            let unit = pow(Decimal(10), decimalPlaces)
+            return .init(spent: usedCredits / unit, monthlyCap: monthlyLimit.map { $0 / unit }, currency: currency)
+        }
+    }
+    /// Reads as nil instead of failing the whole response, so a change here can't hide the limits.
+    struct Lenient<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) { value = try? Value(from: decoder) }
+    }
+
+    let extraUsage: Lenient<Extra>?
     let limits: [Limit]?
     let fiveHour: Window?
     let sevenDay: Window?
@@ -161,7 +202,7 @@ private struct RawResponse: Decodable {
         let shares = (sevenDayBreakdown?.rows ?? [])
             .map { PlanUsage.Share(id: $0.key, name: $0.displayName, percentOfLimit: $0.percentOfLimit ?? 0) }
             .sorted { $0.percentOfLimit > $1.percentOfLimit }
-        return PlanUsage(limits: out, weeklyByApp: shares, fetched: Date())
+        return PlanUsage(limits: out, weeklyByApp: shares, fetched: Date(), extraUsage: extraUsage?.value?.toExtraUsage())
     }
 
     private static func title(for kind: String) -> String {

@@ -77,6 +77,51 @@ struct PlanUsageTests {
         }
     }
 
+    // MARK: Extra usage
+
+    private func extra(_ json: String) throws -> PlanUsage {
+        try PlanUsageClient.decode(Data(#"{"five_hour": {"utilization": 12}, "extra_usage": \#(json)}"#.utf8))
+    }
+
+    private let british = Locale(identifier: "en_GB")
+
+    @Test func readsExtraUsageInTheCurrencysSmallestUnit() throws {
+        let plan = try extra(#"{"is_enabled": true, "used_credits": 112, "monthly_limit": 500, "decimal_places": 2, "currency": "GBP"}"#)
+        let usage = try #require(plan.extraUsage)
+        #expect(usage.spent == Decimal(string: "1.12"))
+        #expect(usage.monthlyCap == 5)
+        #expect(usage.summary(locale: british) == "£1.12 of £5.00")
+        #expect(abs(try #require(usage.percent) - 22.4) < 0.001)
+    }
+
+    @Test func handlesCurrenciesWithoutPence() throws {
+        let plan = try extra(#"{"is_enabled": true, "used_credits": 1200, "monthly_limit": 3000, "decimal_places": 0, "currency": "JPY"}"#)
+        #expect(plan.extraUsage?.summary(locale: british) == "JP¥1,200 of JP¥3,000")
+    }
+
+    @Test func extraUsageWithoutACapHasNoPercentage() throws {
+        let plan = try extra(#"{"is_enabled": true, "used_credits": 112, "monthly_limit": null, "decimal_places": 2, "currency": "GBP"}"#)
+        #expect(plan.extraUsage?.summary(locale: british) == "£1.12")
+        #expect(plan.extraUsage?.percent == nil)
+        #expect(PlanUsage.ExtraUsage(spent: 1, monthlyCap: 0, currency: "GBP").percent == nil)
+    }
+
+    @Test func overspendingDoesNotChangeTheMenuTitle() throws {
+        let plan = try extra(#"{"is_enabled": true, "used_credits": 112, "monthly_limit": 100, "decimal_places": 2, "currency": "GBP"}"#)
+        #expect(Int(try #require(plan.extraUsage?.percent).rounded()) == 112)
+        #expect(plan.menuTitle() == "12%")
+    }
+
+    /// Without the number of decimal places, 112 could be £1.12 or £112, so show nothing.
+    @Test(arguments: ["null", "{}", #""none""#,
+                      #"{"is_enabled": false, "used_credits": 112, "monthly_limit": 100, "decimal_places": 2, "currency": "GBP"}"#,
+                      #"{"is_enabled": true, "used_credits": 112, "monthly_limit": 100, "currency": "GBP"}"#])
+    func offOrUnreadableExtraUsageIsHiddenAndKeepsTheLimits(json: String) throws {
+        let plan = try extra(json)
+        #expect(plan.extraUsage == nil)
+        #expect(plan.limits.map(\.percent) == [12])
+    }
+
     // MARK: Saved login
 
     private func credentials(expiresIn seconds: Double) -> Data {

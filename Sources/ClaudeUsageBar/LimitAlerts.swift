@@ -34,16 +34,25 @@ struct LimitAlerts: Codable, Equatable {
         }
 
         for limit in plan.limits where !limit.hasReset(at: now) {
-            let percent = Int(limit.percent.rounded()) // as shown in the panel
-            // A clear drop means the limit was reset early, so it may alert again.
-            if let last = sent[limit.id], percent <= last.threshold - 10 { sent[limit.id] = nil }
-
-            guard let reached = Self.thresholds.last(where: { percent >= $0 }),
-                  reached > sent[limit.id]?.threshold ?? 0 else { continue }
-            sent[limit.id] = Sent(title: limit.title, threshold: reached, resetsAt: limit.resetsAt)
-            alerts.append(Alert(id: limit.id, title: "\(limit.title): \(percent)% used",
-                                body: limit.resetsAt.map { "Resets \(Format.reset($0, now: now))." } ?? ""))
+            let body = limit.resetsAt.map { "Resets \(Format.reset($0, now: now))." } ?? ""
+            alerts += check(id: limit.id, title: limit.title, percent: limit.percent, resetsAt: limit.resetsAt, body: body)
+        }
+        if let extra = plan.extraUsage, let percent = extra.percent {
+            alerts += check(id: "extra_usage", title: "Extra usage", percent: percent, resetsAt: nil,
+                            body: "\(extra.summary()) spent this month.")
         }
         return alerts
+    }
+
+    private mutating func check(id: String, title: String, percent: Double, resetsAt: Date?, body: String) -> [Alert] {
+        let percent = Int(percent.rounded()) // as shown in the panel
+        // A clear drop means a reset we weren't told about (a new month, a higher cap, a limit
+        // reset early), so it may alert again.
+        if let last = sent[id], percent <= last.threshold - 10 { sent[id] = nil }
+
+        guard let reached = Self.thresholds.last(where: { percent >= $0 }),
+              reached > sent[id]?.threshold ?? 0 else { return [] }
+        sent[id] = Sent(title: title, threshold: reached, resetsAt: resetsAt)
+        return [Alert(id: id, title: "\(title): \(percent)% used", body: body)]
     }
 }
